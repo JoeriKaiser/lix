@@ -716,4 +716,73 @@ class PedagogicalDirectorTest {
         val report = director.finishSession(sessionId = 24L, nowMs = t0 + 90_000L)
         assertFalse("Unattempted zh-CN:bu_la must not be saved in FSRS", report.updatedSkillItems.any { it.id == "zh-CN:bu_la" })
     }
+
+    @Test
+    fun `Session 25 regression - primed echo never re-arms duplicate callback, question words prompt ASK, and opaque Stage 0 turns trigger clarity guardrail`() {
+        val phonetics = MandarinPhoneticsEngine(
+            mapOf(
+                "你还好吗" to "ni3 hai2 hao3 ma5",
+                "我很累" to "wo3 hen3 lei4",
+                "为什么" to "wei4 shen2 me5",
+                "因为" to "yin1 wei4",
+            ),
+        )
+        val episodesFile = File("src/main/assets/episodes/zh-CN.json")
+        val ep03 = AssetEpisodeCatalog.parseEpisodesJson(episodesFile.readText())
+            .first { it.id == "zh_ep03_subway_checkin" }
+        val t0 = 100_000_000L
+        val items = StarterCurriculum.seedItems()
+            .filter { it.id in setOf("zh-CN:ni_hai_hao_ma", "zh-CN:wo_hen_lei", "zh-CN:weishenme", "zh-CN:yinwei") }
+            .map { it.copy(masteryStage = MasteryStage.LEARNING, lastReviewMs = t0 - 86_400_000L, dueAtMs = t0 - 1_000L) }
+
+        val director = PedagogicalDirector(phonetics)
+        director.planSession(
+            language = TargetLanguage.MANDARIN,
+            bridgeLanguage = BridgeLanguage.ENGLISH,
+            level = ProficiencyLevel.ZERO,
+            allItems = items,
+            completedSessionCount = 24,
+            fallbackMemoryBlock = null,
+            nowMs = t0,
+            episode = ep03,
+        )
+
+        // Two conversational turns -> callback #1 fires for wo_hen_lei (ni_hai_hao_ma already nudged at kickoff).
+        director.observeUserTurn("好的", onsetMs = 1_000, nowMs = t0 + 10_000L)
+        director.onTutorTurnComplete("好！ How are you feeling?", nowMs = t0 + 12_000L)
+        director.observeUserTurn("好的", onsetMs = 1_000, nowMs = t0 + 20_000L)
+        val cb1 = requireNotNull(director.onTutorTurnComplete("好的！ Let's grab coffee.", nowMs = t0 + 22_000L).silentDirective)
+        assertTrue("Expected callback for 我很累, got: $cb1", cb1.contains("我很累"))
+
+        // User echoes 我很累 after tutor primed it -> must NOT re-arm wo_hen_lei for a duplicate R1 callback.
+        director.observeUserTurn("我很累。", lastTutorTranscript = "Say 我很累.", onsetMs = 1_000, nowMs = t0 + 30_000L)
+        director.onTutorTurnComplete("辛苦了！ Rest is important.", nowMs = t0 + 32_000L)
+
+        // Next callback should move to 为什么 and explicitly prompt the tutor to invite the learner to ASK "why".
+        director.observeUserTurn("好的", onsetMs = 1_000, nowMs = t0 + 50_000L)
+        val cbWhy = requireNotNull(director.onTutorTurnComplete("好的！ Let's sit down.", nowMs = t0 + 52_000L).silentDirective)
+        assertTrue("Expected callback for 为什么, got: $cbWhy", cbWhy.contains("为什么"))
+        assertTrue("Question-word callback should instruct tutor to invite learner to ASK, got: $cbWhy", cbWhy.contains("ASK you 'why'"))
+
+        // Advance past callback cooldown and verify opaque pure-Mandarin tutor turn ("好的。那准备点单吗？")
+        // triggers Stage 0 clarity guardrail, while a known-only Mandarin turn ("我很好！你还好吗？") does not.
+        director.observeUserTurn("好的", onsetMs = 1_000, nowMs = t0 + 60_000L)
+        director.onTutorTurnComplete("我很好！ 你还好吗？", nowMs = t0 + 62_000L)
+        // Consume yinwei callback so Priority 5 is tested cleanly.
+        director.observeUserTurn("好的", onsetMs = 1_000, nowMs = t0 + 70_000L)
+        director.onTutorTurnComplete("好的！ Ready?", nowMs = t0 + 72_000L)
+        director.observeUserTurn("好的", onsetMs = 1_000, nowMs = t0 + 80_000L)
+        director.onTutorTurnComplete("好的！ Let's relax.", nowMs = t0 + 82_000L)
+
+        // Now tutor drifts into opaque untaught Mandarin with zero English gloss (Session 25 Turn 36).
+        director.observeUserTurn("好的", onsetMs = 1_000, nowMs = t0 + 95_000L)
+        val guardrail = requireNotNull(director.onTutorTurnComplete("好的。 那准备点单吗？", nowMs = t0 + 97_000L).silentDirective)
+        assertTrue("Expected Stage 0 clarity guardrail on opaque turn, got: $guardrail", guardrail.contains("Stage 0 clarity"))
+
+        // Bilingual turn with gloss must NOT trigger guardrail.
+        director.observeUserTurn("好的", onsetMs = 1_000, nowMs = t0 + 105_000L)
+        director.onTutorTurnComplete("好的！ Ready to order?", nowMs = t0 + 107_000L)
+        director.observeUserTurn("好的", onsetMs = 1_000, nowMs = t0 + 115_000L)
+        assertNull(director.onTutorTurnComplete("我很好！ 你还好吗？", nowMs = t0 + 117_000L).silentDirective)
+    }
 }

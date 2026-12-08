@@ -116,6 +116,7 @@ class PedagogicalDirector(
         var coldRecallPassedInCall: Boolean = false,
         var attemptedInCall: Boolean = false,
         var nudgesSinceLastPractice: Int = 0,
+        var callbacksEmittedInCall: Int = 0,
         var lastNudgedAtMs: Long = 0L,
     )
 
@@ -833,14 +834,35 @@ class PedagogicalDirector(
             if (quietCandidate != null) {
                 activeItemId = quietCandidate.skill.id
                 quietCandidate.nudgesSinceLastPractice += 1
+                quietCandidate.callbacksEmittedInCall += 1
                 quietCandidate.lastNudgedAtMs = nowMs
                 turnsSinceLastSteer = 0
                 onTelemetry("[steer] emit kind=callback item=${quietCandidate.skill.id} stage=${quietCandidate.stage}")
+                val gloss = quietCandidate.skill.glossFor(activeBridge)
+                val elicitationClause = if (isQuestionWordSkill(quietCandidate.skill)) {
+                    "make a brief surprising remark or invite the learner to ASK you '$gloss' from memory without saying '${quietCandidate.skill.targetScript}' first"
+                } else {
+                    "create a natural moment for them to say '$gloss' from memory without saying '${quietCandidate.skill.targetScript}' first"
+                }
                 return TutorTurnSteeringOutcome(
-                    silentDirective = "Stage note (natural recall): Respond naturally to the learner first; never repeat a question they already answered. When it fits the conversation, create a natural moment for them to say '${quietCandidate.skill.glossFor(activeBridge)}' from memory without saying '${quietCandidate.skill.targetScript}' first.$stage0Guard",
+                    silentDirective = "Stage note (natural recall): Respond naturally to the learner first; never repeat a question they already answered. When it fits the conversation, $elicitationClause.$stage0Guard",
                     hud = currentHud(),
                 )
             }
+        }
+
+        // Priority 5: Deterministic Stage 0 drift guardrail when tutor sends an opaque pure-L2 turn
+        // with untaught vocabulary and zero bridge-language gloss (prevents late-call monolingual drift).
+        if (taperingStage == TaperingStage.STAGE_0_ZERO_BASE &&
+            turnsSinceLastSteer >= MIN_TURNS_BETWEEN_CALLBACKS &&
+            isOpaqueStage0TutorTurn(tutorTranscript)
+        ) {
+            turnsSinceLastSteer = 0
+            onTelemetry("[steer] emit kind=stage0_guardrail")
+            return TutorTurnSteeringOutcome(
+                silentDirective = "Stage note (Stage 0 clarity): Keep the conversation easy to follow - respond naturally first, pair any new ${activeLanguage.displayName} words with a short ${activeBridge.displayName} gloss, and do not reset already-completed steps.$stage0Guard",
+                hud = currentHud(),
+            )
         }
 
         onTelemetry("[steer] skip reason=none_due")
@@ -960,7 +982,6 @@ class PedagogicalDirector(
             repairedErrors += 1
         }
         item.retriesOnCurrentAttempt = 0
-        item.nudgesSinceLastPractice = 0
         item.lastPracticedAtMs = nowMs
         item.turnsSinceLastPractice = 0
         if (onsetMs > 0 && (item.bestOnsetMs == 0 || onsetMs < item.bestOnsetMs)) {
@@ -971,6 +992,7 @@ class PedagogicalDirector(
             InCallItemStage.T0_MOTOR_ECHO -> {
                 // T0 echo confirms articulation only; never counts as cold recall.
                 item.stage = InCallItemStage.R1_DELAYED
+                item.nudgesSinceLastPractice = 0
             }
 
             InCallItemStage.R1_DELAYED,
@@ -979,13 +1001,14 @@ class PedagogicalDirector(
             -> {
                 if (wasPrimedByTutor) {
                     // Honest FSRS grading without scolding or rewinding the conversation:
-                    // deny cold-recall credit and mark hint-assisted; resetting lastPracticedAtMs above
-                    // naturally defers the next unprimed recall opportunity.
+                    // deny cold-recall credit and mark hint-assisted. Deliberately keep
+                    // nudgesSinceLastPractice intact so a primed echo never re-arms callback loops.
                     item.requiredPrompt = true
                 } else {
                     retrievalTurns += 1
                     coldRecallsPassed += 1
                     item.coldRecallPassedInCall = true
+                    item.nudgesSinceLastPractice = 0
                     item.stage = when (item.stage) {
                         InCallItemStage.R1_DELAYED -> InCallItemStage.R2_RECOMBINED
                         InCallItemStage.R2_RECOMBINED -> InCallItemStage.R3_COLD_EXIT
@@ -1110,6 +1133,7 @@ class PedagogicalDirector(
         val dueR1 = trackedItems.firstOrNull { item ->
             item.stage == InCallItemStage.R1_DELAYED &&
                 item.nudgesSinceLastPractice == 0 &&
+                item.callbacksEmittedInCall < MAX_CALLBACKS_PER_ITEM_PER_CALL &&
                 item.turnsSinceLastPractice >= MIN_TURNS_BEFORE_CALLBACK &&
                 (nowMs - item.lastPracticedAtMs) >= R1_MIN_DELAY_MS &&
                 !tutorAlreadyPromptedItem(tutorTranscript, item)
@@ -1119,10 +1143,43 @@ class PedagogicalDirector(
         return trackedItems.firstOrNull { item ->
             (item.stage == InCallItemStage.R2_RECOMBINED || item.stage == InCallItemStage.R3_COLD_EXIT) &&
                 item.nudgesSinceLastPractice == 0 &&
+                item.callbacksEmittedInCall < MAX_CALLBACKS_PER_ITEM_PER_CALL &&
                 item.turnsSinceLastPractice >= MIN_TURNS_BEFORE_CALLBACK &&
                 (nowMs - item.lastPracticedAtMs) >= R2_MIN_DELAY_MS &&
                 !tutorAlreadyPromptedItem(tutorTranscript, item)
         }
+    }
+
+    private fun isQuestionWordSkill(skill: SkillItem): Boolean {
+        val glossEn = skill.glossEn.lowercase().trim()
+        if (QUESTION_GLOSS_PREFIXES.any { glossEn == it || glossEn.startsWith("$it ") }) {
+            return true
+        }
+        return skill.targetScript.any { it in QUESTION_HANZI }
+    }
+
+    /**
+     * Detects Stage 0 monolingual drift where the tutor emits a pure-L2 turn containing untaught
+     * characters and zero bridge-language gloss (e.g. "好的。那准备点单吗？" after 3+ minutes).
+     */
+    private fun isOpaqueStage0TutorTurn(tutorTranscript: String): Boolean {
+        if (tutorTranscript.isBlank() || activeLanguage != TargetLanguage.MANDARIN) return false
+        val latinWords = LATIN_WORD_REGEX.findAll(tutorTranscript).count()
+        if (latinWords >= 2) return false
+
+        val tutorHanzi = tutorTranscript.filter { it in '\u4E00'..'\u9FFF' }
+        if (tutorHanzi.length < 4) return false
+
+        val knownHanzi = HashSet<Char>(64)
+        STAGE0_BACKCHANNEL_HANZI.forEach { knownHanzi.add(it) }
+        trackedItems.filter { it.stage != InCallItemStage.PENDING }.forEach { tracked ->
+            tracked.skill.targetScript.filter { it in '\u4E00'..'\u9FFF' }.forEach { knownHanzi.add(it) }
+        }
+        allKnownItems.filter { it.masteryStage != MasteryStage.NEW }.forEach { skill ->
+            skill.targetScript.filter { it in '\u4E00'..'\u9FFF' }.forEach { knownHanzi.add(it) }
+        }
+        val untaughtCount = tutorHanzi.count { it !in knownHanzi }
+        return untaughtCount >= MIN_UNTAUGHT_HANZI_FOR_GUARDRAIL
     }
 
     private fun tutorAlreadyPromptedItem(tutorTranscript: String, item: TrackedItem): Boolean {
@@ -1198,10 +1255,16 @@ class PedagogicalDirector(
         private const val R2_MIN_DELAY_MS = 90_000L
         private const val MIN_TURNS_BEFORE_CALLBACK = 2
         private const val MIN_TURNS_BETWEEN_CALLBACKS = 2
+        private const val MAX_CALLBACKS_PER_ITEM_PER_CALL = 2
         private const val T0_RELEASE_MIN_TURNS = 2
+        private const val MIN_UNTAUGHT_HANZI_FOR_GUARDRAIL = 2
         private const val CROSS_SESSION_MIN_GAP_MS = 16L * 3_600_000L
         private const val MAX_RETRIES_BEFORE_RECAST = 2
         private const val MAX_TIER2_AUDITS_PER_SESSION = 8
         private const val MAX_ALSO_KNOWN_PROMPT_ITEMS = 20
+        private val LATIN_WORD_REGEX = Regex("[a-zA-Z\\u00C0-\\u024F']+")
+        private val QUESTION_GLOSS_PREFIXES = listOf("why", "how", "where", "what", "are you")
+        private val QUESTION_HANZI = setOf('吗', '哪', '么')
+        private const val STAGE0_BACKCHANNEL_HANZI = "好的对是没问题吧吗呢了这那一二三四五六七八九十块元茶请给有很我你"
     }
 }

@@ -530,7 +530,12 @@ class PedagogicalDirector(
                         ),
                         evaluatedItem = active.skill,
                         hadErrorOrRetry = false,
-                        isContourComparable = matcher.isIsolatedPhraseMatch(cleanedTranscript, active.skill, activeLanguage),
+                        isContourComparable = matcher.isIsolatedPhraseMatch(
+                            transcript = cleanedTranscript,
+                            target = active.skill,
+                            language = activeLanguage,
+                            allowDroppedSyllable = true,
+                        ),
                         hud = currentHud(),
                     )
                 } else {
@@ -544,7 +549,12 @@ class PedagogicalDirector(
                     UserTurnObservation(
                         evaluatedItem = active.skill,
                         hadErrorOrRetry = true,
-                        isContourComparable = matcher.isIsolatedPhraseMatch(cleanedTranscript, active.skill, activeLanguage),
+                        isContourComparable = matcher.isIsolatedPhraseMatch(
+                            transcript = cleanedTranscript,
+                            target = active.skill,
+                            language = activeLanguage,
+                            allowDroppedSyllable = true,
+                        ),
                         hud = currentHud(),
                     )
                 }
@@ -795,7 +805,9 @@ class PedagogicalDirector(
             )
         }
 
-        // Priority 3: Unlock NEXT withheld new item once spacing floor elapses (never starved by review loops).
+        // Priority 3: Unlock NEXT withheld new item once spacing floor elapses (never starved by review loops
+        // or deadlocked by a T0_MOTOR_ECHO item that the learner answered with a valid synonym like 不要辣 for 不辣).
+        releaseStaleT0EchoLocks(nowMs)
         val hasItemAwaitingInitialEcho = trackedItems.any { it.stage == InCallItemStage.T0_MOTOR_ECHO }
         val nextNew = trackedItems.firstOrNull { !it.isReview && it.stage == InCallItemStage.PENDING }
         if (nextNew != null && !hasItemAwaitingInitialEcho && canUnlockNextNew(nowMs)) {
@@ -1062,6 +1074,23 @@ class PedagogicalDirector(
         return "Keep the conversation warm and moving forward without drilling that phrase again.$stage0Guard"
     }
 
+    /**
+     * Liveness guard: if a newly introduced T0 item was not echoed verbatim after the spacing floor
+     * and at least [T0_RELEASE_MIN_TURNS] turns (e.g. learner replied with a valid synonym such as
+     * "不要辣" for "不辣"), release it to R1_DELAYED so later episode items never deadlock.
+     */
+    private fun releaseStaleT0EchoLocks(nowMs: Long) {
+        for (item in trackedItems) {
+            if (item.stage == InCallItemStage.T0_MOTOR_ECHO &&
+                item.turnsSinceLastPractice >= T0_RELEASE_MIN_TURNS &&
+                (nowMs - item.introducedAtMs) >= MIN_NEW_INTRO_SPACING_MS
+            ) {
+                item.stage = InCallItemStage.R1_DELAYED
+                onTelemetry("[steer] release_t0 item=${item.skill.id}")
+            }
+        }
+    }
+
     private fun canUnlockNextNew(nowMs: Long): Boolean {
         if (lastNewIntroAtMs == 0L) {
             val openingReviewPracticed = trackedItems.any { it.isReview && it.attemptedInCall }
@@ -1169,6 +1198,7 @@ class PedagogicalDirector(
         private const val R2_MIN_DELAY_MS = 90_000L
         private const val MIN_TURNS_BEFORE_CALLBACK = 2
         private const val MIN_TURNS_BETWEEN_CALLBACKS = 2
+        private const val T0_RELEASE_MIN_TURNS = 2
         private const val CROSS_SESSION_MIN_GAP_MS = 16L * 3_600_000L
         private const val MAX_RETRIES_BEFORE_RECAST = 2
         private const val MAX_TIER2_AUDITS_PER_SESSION = 8

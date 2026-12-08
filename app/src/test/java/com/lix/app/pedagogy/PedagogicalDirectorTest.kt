@@ -639,4 +639,81 @@ class PedagogicalDirectorTest {
         assertEquals("Polite meta question must not trigger L1 slip", 0, politeMeta.hud.auditorCatches)
         assertNull(director.onTutorTurnComplete("Say 不要，谢谢.", nowMs = t0 + 17_000L).silentDirective)
     }
+
+    @Test
+    fun `Session 24 regression - stale T0 echo releases after spacing floor, 3-char synonym is not recorded as 2-char contour, and no clue is meta`() {
+        val phonetics = MandarinPhoneticsEngine(
+            mapOf(
+                "面条" to "mian4 tiao2",
+                "不辣" to "bu4 la4",
+                "一碗" to "yi1 wan3",
+                "很好吃" to "hen3 hao3 chi1",
+                "不要" to "bu4 yao4",
+                "辣" to "la4",
+                "我要" to "wo3 yao4",
+            ),
+        )
+        val episodesFile = File("src/main/assets/episodes/zh-CN.json")
+        val ep05 = AssetEpisodeCatalog.parseEpisodesJson(episodesFile.readText())
+            .first { it.id == "zh_ep05_noodle_shop" }
+
+        val t0 = 100_000_000L
+        val allSkills = StarterCurriculum.seedItems()
+            .filter { it.languageCode == "zh-CN" }
+            .map { skill ->
+                if (skill.id in setOf("zh-CN:wo_yao", "zh-CN:bu_yao")) {
+                    skill.copy(masteryStage = MasteryStage.LEARNING, lastReviewMs = t0 - 86_400_000L, dueAtMs = t0 - 1_000L)
+                } else {
+                    skill
+                }
+            }
+
+        val director = PedagogicalDirector(phonetics)
+        val plan = director.planSession(
+            language = TargetLanguage.MANDARIN,
+            bridgeLanguage = BridgeLanguage.ENGLISH,
+            level = ProficiencyLevel.ZERO,
+            allItems = allSkills,
+            completedSessionCount = 23,
+            fallbackMemoryBlock = null,
+            nowMs = t0,
+            episode = ep05,
+        )
+        assertTrue(plan.systemInstruction.contains("opaque"))
+        assertTrue(plan.systemInstruction.contains("太棒了"))
+
+        // Echo 面条 -> cold recall 我要面条 -> unlock 不辣 at t0 + 30s.
+        director.observeUserTurn("面条", lastTutorTranscript = "Try 面条", onsetMs = 1_000, nowMs = t0 + 10_000L)
+        director.onTutorTurnComplete("How do you say I want noodles?", nowMs = t0 + 12_000L)
+        director.observeUserTurn("我要面条。", lastTutorTranscript = "How do you say I want noodles?", onsetMs = 1_200, nowMs = t0 + 28_000L)
+        val unlockBuLa = director.onTutorTurnComplete("好，一碗面条！", nowMs = t0 + 30_000L)
+        assertTrue(unlockBuLa.silentDirective?.contains("不辣") == true)
+
+        // Learner answers with valid 3-char synonym "不要辣。" instead of verbatim "不辣":
+        // must credit spontaneous bu_yao, MUST NOT mark 3-char "不要辣" as contour-comparable to 2-char "不要".
+        val synonymTurn = director.observeUserTurn("不要辣。", lastTutorTranscript = "要辣，还是不辣？", onsetMs = 1_100, nowMs = t0 + 45_000L)
+        assertEquals("zh-CN:bu_yao", synonymTurn.evaluatedItem?.id)
+        assertFalse("3-char '不要辣' must not be recorded as isolated 2-char '不要' contour", synonymTurn.isContourComparable)
+        // Friction triggers here (cold=3, unlocked=2).
+        director.onTutorTurnComplete("好的，不要辣！", nowMs = t0 + 47_000L)
+
+        // "I have no clue." must be treated as meta/help (no directive, no penalty).
+        val noClue = director.observeUserTurn("I have no clue.", onsetMs = 1_000, nowMs = t0 + 60_000L)
+        assertEquals(0, noClue.hud.auditorCatches)
+        assertNull(director.onTutorTurnComplete("It means twenty yuan.", nowMs = t0 + 62_000L).silentDirective)
+
+        // After >= 45s from bu_la's unlock (t0 + 30s + 46s = t0 + 76s) and >= 2 turns, T0 deadlock MUST release
+        // and unlock item #3 (一碗) cleanly!
+        director.observeUserTurn("好。", onsetMs = 900, nowMs = t0 + 76_000L)
+        val unlockYiWan = director.onTutorTurnComplete("好的！", nowMs = t0 + 78_000L)
+        assertTrue(
+            "Expected stale T0 bu_la lock to release and unlock 一碗, got: ${unlockYiWan.silentDirective}",
+            unlockYiWan.silentDirective?.contains("一碗") == true,
+        )
+        assertEquals("一碗", unlockYiWan.hud.activeTargetPhrase)
+
+        // Unattempted bu_la must NOT be falsely saved as practiced in finishSession().
+        val report = director.finishSession(sessionId = 24L, nowMs = t0 + 90_000L)
+        assertFalse("Unattempted zh-CN:bu_la must not be saved in FSRS", report.updatedSkillItems.any { it.id == "zh-CN:bu_la" })
+    }
 }

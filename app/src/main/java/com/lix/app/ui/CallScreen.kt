@@ -89,6 +89,9 @@ fun CallScreen(
     onTranscriptPeeked: () -> Unit,
     onRequestWhisperHint: () -> Unit,
     onDismissDebrief: () -> Unit,
+    onPlayReplayUser: (String) -> Unit,
+    onPlayReplayNative: (String, Boolean) -> Unit,
+    onToggleReplayRetry: (String) -> Unit,
     onDismissPlacementResult: () -> Unit,
     onSaveSettings: (apiKey: String, modelId: String, voiceName: String, bridge: BridgeLanguage, silenceGate: Boolean) -> Unit,
     onDismissError: () -> Unit,
@@ -212,6 +215,9 @@ fun CallScreen(
                                 guardedLaunch(onRequestStartFreePractice)
                             }
                         },
+                        onPlayReplayUser = onPlayReplayUser,
+                        onPlayReplayNative = onPlayReplayNative,
+                        onToggleReplayRetry = onToggleReplayRetry,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth(),

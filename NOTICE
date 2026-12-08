@@ -16,3 +16,9 @@ Third-party data attributions
    The bundled Mandarin word-level Pinyin lookup table is a stripped derivative
    generated from CC-CEDICT (headwords and numbered Pinyin readings only). That
    asset file remains licensed under CC BY-SA 4.0.
+
+2. SwiftF0 On-Device Pitch Detector
+   File: app/src/main/assets/models/swift_f0.onnx
+   Source: SwiftF0 by Lars Nieradzik (https://github.com/lars76/swift-f0)
+   Copyright (c) 2025-2026 Lars Nieradzik
+   License: MIT License (https://opensource.org/licenses/MIT)

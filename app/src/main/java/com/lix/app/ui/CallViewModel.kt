@@ -29,6 +29,7 @@ import com.lix.app.domain.port.AppPreferencesPort
 import com.lix.app.domain.port.EpisodeCatalogPort
 import com.lix.app.domain.port.SessionRepository
 import com.lix.app.phonetics.MandarinPhoneticsEngine
+import com.lix.app.session.ReplayFixCoordinator
 import com.lix.app.session.VoiceSessionController
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -80,6 +81,7 @@ data class CallUiState(
 
 class CallViewModel(
     private val controller: VoiceSessionController,
+    private val replayFixCoordinator: ReplayFixCoordinator,
     private val preferences: AppPreferencesPort,
     private val repository: SessionRepository,
     private val episodeCatalog: EpisodeCatalogPort,
@@ -144,7 +146,20 @@ class CallViewModel(
         scriptDisplayMode,
         controller.lastScorecard,
         controller.whisperHint,
-        combine(controller.debriefSummary, controller.placementResult) { d, p -> d to p },
+        combine(
+            controller.debriefSummary,
+            replayFixCoordinator.state,
+            controller.placementResult,
+        ) { d, replayState, p ->
+            val hydratedDebrief = d?.copy(
+                replayFixItems = if (replayState.sessionId == d.sessionId) {
+                    replayState.items
+                } else {
+                    d.replayFixItems
+                },
+            )
+            hydratedDebrief to p
+        },
     ) { hud, mode, liveCard, hint, debriefAndPlacement ->
         DirectorUiSnapshot(
             hud = hud,
@@ -230,6 +245,11 @@ class CallViewModel(
                 }
             }
         }
+        viewModelScope.launch {
+            controller.debriefSummary.collect { debrief ->
+                replayFixCoordinator.prepareForDebrief(debrief, preferences.getApiKey())
+            }
+        }
     }
 
     fun selectLanguage(language: TargetLanguage) {
@@ -276,6 +296,7 @@ class CallViewModel(
     }
 
     fun startEpisode(episode: EpisodeDefinition) {
+        replayFixCoordinator.stopAndClear()
         controller.startSession(
             language = selectedLanguage.value,
             level = selectedLevel.value,
@@ -284,6 +305,7 @@ class CallViewModel(
     }
 
     fun startCall() {
+        replayFixCoordinator.stopAndClear()
         val nextUp = selectNextUpEpisode(episodes.value, episodeProgress.value)
         controller.startSession(
             language = selectedLanguage.value,
@@ -293,6 +315,7 @@ class CallViewModel(
     }
 
     fun startFreePractice() {
+        replayFixCoordinator.stopAndClear()
         controller.startSession(
             language = selectedLanguage.value,
             level = selectedLevel.value,
@@ -301,6 +324,7 @@ class CallViewModel(
     }
 
     fun startPlacementCall() {
+        replayFixCoordinator.stopAndClear()
         controller.startPlacementSession(selectedLanguage.value)
     }
 
@@ -310,9 +334,23 @@ class CallViewModel(
     fun sendQuickAction(action: QuickAction) = controller.sendQuickAction(action)
     fun onTranscriptPeeked() = controller.onTranscriptPeeked()
     fun requestWhisperHint() = controller.requestWhisperHint()
-    fun dismissDebrief() = controller.dismissDebrief()
+    fun playReplayUserClip(itemId: String) = replayFixCoordinator.playUserClip(itemId)
+    fun playReplayNativeClip(itemId: String, slow: Boolean) = replayFixCoordinator.playNativeClip(itemId, slow)
+    fun toggleReplayRetry(itemId: String) {
+        if (controller.callState.value is CallState.Active || controller.callState.value is CallState.Connecting) return
+        replayFixCoordinator.toggleRetryRecording(itemId)
+    }
+    fun dismissDebrief() {
+        replayFixCoordinator.stopAndClear()
+        controller.dismissDebrief()
+    }
     fun dismissPlacementResult() = controller.dismissPlacementResult()
     fun dismissError() = controller.dismissError()
+
+    override fun onCleared() {
+        replayFixCoordinator.stopAndClear()
+        super.onCleared()
+    }
 
     fun refreshHistoryAndMemory() {
         val lang = selectedLanguage.value
@@ -406,6 +444,7 @@ class CallViewModel(
                 override fun <T : ViewModel> create(modelClass: Class<T>): T =
                     CallViewModel(
                         controller = container.sessionController,
+                        replayFixCoordinator = container.replayFixCoordinator,
                         preferences = container.preferences,
                         repository = container.sessionRepository,
                         episodeCatalog = container.episodeCatalog,

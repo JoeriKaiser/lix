@@ -40,4 +40,5 @@ Requirements: Java 21, Android SDK 36 (`minSdk 29`), and a Google AI Studio Gemi
 ## License and attributions
 
 - Source code is licensed under [GPLv3](LICENSE).
-- The bundled Mandarin lexicon (`app/src/main/assets/lexicon/mandarin_pinyin.tsv`) is derived from CC-CEDICT and remains licensed under CC BY-SA 4.0. See [NOTICE](NOTICE) for full attribution details.
+- The bundled Mandarin lexicon (`app/src/main/assets/lexicon/mandarin_pinyin.tsv`) is derived from CC-CEDICT and remains licensed under CC BY-SA 4.0.
+- On-device pitch detection uses [SwiftF0](https://github.com/lars76/swift-f0) (`app/src/main/assets/models/swift_f0.onnx`), licensed under MIT. See [NOTICE](NOTICE) for full attribution details.

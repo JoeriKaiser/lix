@@ -15,8 +15,8 @@ Foundation: [docs/research/README.md](../research/README.md) (115+ peer-reviewed
 
 Two live spikes against Google AI Studio confirmed the exact primitives v2 builds on:
 
-1. **Silent mid-call Director steering on `gemini-4-live`:**
-   Sending `clientContent` with `turnComplete = false` and a `[DIRECTOR]` prefix produces **0 audio chunks and 0 text output** while waiting silently, and `gemini-4-live` obeys the hidden directive on the very next user turn without reading `[DIRECTOR]` aloud (verified live: injected `[DIRECTOR] include 冰美式` -> 0 audio during 2.5 s silent check -> next reply cleanly produced `"我们可以练习点清爽的，比如冰美式。"`). This avoids complex `toolCall` roundtrips completely.
+1. **Silent mid-call Director steering on `gemini-4-live` (in-phase at `TurnComplete`):**
+   Sending `clientContent` with `turnComplete = false` and a `[DIRECTOR]` prefix produces **0 audio chunks and 0 text output** while waiting silently, and `gemini-4-live` obeys the hidden stage note on the next user turn without reading `[DIRECTOR]` aloud (verified live: injected `[DIRECTOR] include 冰美式` -> 0 audio during 2.5 s silent check -> next reply cleanly produced `"我们可以练习点清爽的，比如冰美式。"`). Because `audioStreamEnd` triggers model generation immediately while `VoiceActivity(false)` arrives 100 to 300 ms later, `[DIRECTOR]` cues are emitted **only on `TurnComplete`** between turns while idle (never mid-generation on `VoiceActivity(false)`), keeping steering strictly in-phase with the live conversation. This avoids complex `toolCall` roundtrips completely.
 2. **Cached native reference WAV clips via `gemini-3.8-flash-tts`:**
    Verified returning `HTTP 200`, `mime=audio/wav` in 2.6 s using `speechConfig.languageCode = "cmn-CN"` and pure Mandarin text (avoid `gemini-3.8-flash-lite-tts`, which timed out past 12 s). Clips are generated once and cached on disk alongside their precomputed SwiftF0 reference contour.
 
@@ -166,6 +166,9 @@ A naive character-by-character Pinyin map misreads polyphones (`还` = `hái` vs
 
 ### 4.4 Deterministic `PedagogicalDirector` FSM and local-first Turn Auditor
 
+- **Two-phase Quiet Stage Manager lifecycle:**
+  - **Observation (`observeUserTurn` on `VoiceActivity(false)`):** Deterministically credits all matching unlocked phrases in the utterance, logs onset latency, updates FSRS-5 state (marking primed echoes as `Hard` without rewinding the scene), buffers isolated PCM clips, and queues async Tier 2 blind audio audits. Emits zero `[DIRECTOR]` directives.
+  - **Sparse In-Phase Steering (`onTutorTurnComplete` on `TurnComplete`):** After observing both the learner's turn and the tutor's reply, stays silent by default and emits a soft, scene-subordinate stage note only on real macro transitions (next new-item unlock, episode friction twist once target items are unlocked, unaddressed omission/L1 slip, circuit-breaker rotation, or a single capped callback for a genuinely quiet item). Episode calls stay focused on their own target cast rather than pulling unrelated off-theme due reviews.
 - **Hard working-memory governor:**
   - Max **3 to 4** new chunks per 5-minute Mandarin/Japanese call (4 to 6 for Spanish), each `<= 2.0 s` spoken.
   - Minimum **45 seconds** between introducing item `N` and item `N+1`.
@@ -232,7 +235,7 @@ Computed deterministically in Kotlin on `endSession()`, saved to `session_scorec
 ### Milestone 3: Native Reference Audio Bank + 30-Second Replay & Fix with SwiftF0
 1. 6-turn local 16 kHz PCM ring buffer during calls.
 2. `ReferenceTtsPort` backed by cached `gemini-3.8-flash-tts` pure-target WAV clips (swappable to Qwen3-TTS / Seed TTS later) with blocked single-talker (Sessions 1-5) -> 4-6 voice multi-talker HVPT rotation.
-3. Bundle **SwiftF0** (`model.onnx`, 95,842 params) via `onnxruntime-android` + P5-P95 Chao 1-5 T-value normalization + Compose `Canvas` native-vs-user pitch contour overlay inside the 30-second post-call **Replay & Fix** card.
+3. Bundle **SwiftF0** (`model.onnx`, 95,842 params) via `onnxruntime-android` + symmetric P5-P95 Chao 1-5 T-value normalization (comparing register height only when both user and native have multi-clip speaker bounds, otherwise self-normalizing both contours cleanly for shape DTW) + Compose `Canvas` native-vs-user pitch contour overlay inside the 30-second post-call **Replay & Fix** card.
 - **Exit gate:** Deliberate Tone 1 vs Tone 4 error (`mā` vs `mà`) surfaces on Replay & Fix with side-by-side raw user audio, pure Putonghua WAV clip, and accurate 1-5 contour overlay.
 
 ### Future appendix (only if commercializing publicly later)

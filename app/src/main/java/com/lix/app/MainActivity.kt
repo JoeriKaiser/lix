@@ -101,6 +101,11 @@ class MainActivity : ComponentActivity() {
                     onTranscriptPeeked = viewModel::onTranscriptPeeked,
                     onRequestWhisperHint = viewModel::requestWhisperHint,
                     onDismissDebrief = viewModel::dismissDebrief,
+                    onPlayReplayUser = viewModel::playReplayUserClip,
+                    onPlayReplayNative = viewModel::playReplayNativeClip,
+                    onToggleReplayRetry = { itemId ->
+                        launchWithAudioPermission { viewModel.toggleReplayRetry(itemId) }
+                    },
                     onDismissPlacementResult = viewModel::dismissPlacementResult,
                     onSaveSettings = viewModel::saveSettings,
                     onDismissError = viewModel::dismissError,

@@ -160,12 +160,16 @@ class VoiceSessionControllerTest {
         assertEquals(1_400, transport.lastConfig?.vadSilenceDurationMs)
         assertTrue(transport.sentTexts.first().contains("French"))
 
-        // User completes T0 motor echo on first target "我要" -> Director emits silent directive!
+        // User completes T0 motor echo on first target "我要":
+        // VoiceActivity(false) must NOT emit a mid-generation [DIRECTOR] directive (prevents 1-turn phase lag).
         transport.emit(TransportEvent.VoiceActivity(speaking = true))
         transport.emit(TransportEvent.InputTranscriptDelta("我要"))
         transport.emit(TransportEvent.VoiceActivity(speaking = false))
         advanceUntilIdle()
-        assertTrue("Expected silent [DIRECTOR] directive after user turn", transport.sentDirectorDirectives.isNotEmpty())
+        assertTrue(
+            "Director must not inject mid-generation directives on VoiceActivity(false)",
+            transport.sentDirectorDirectives.isEmpty(),
+        )
 
         // Peeking a transcript bubble marks the active target as hint-assisted without crashing.
         controller.onTranscriptPeeked()
@@ -176,6 +180,24 @@ class VoiceSessionControllerTest {
         transport.emit(TransportEvent.TurnComplete)
         advanceUntilIdle()
         assertEquals(1, playback.turnCompleteCount)
+
+        // User slips into French for an already-practiced phrase -> still silent on VoiceActivity(false),
+        // then emitted cleanly in-phase on TurnComplete when the tutor did not address it.
+        transport.emit(TransportEvent.VoiceActivity(speaking = true))
+        transport.emit(TransportEvent.InputTranscriptDelta("Je veux"))
+        transport.emit(TransportEvent.VoiceActivity(speaking = false))
+        advanceUntilIdle()
+        assertTrue(
+            "L1 slip directive must wait for TurnComplete instead of injecting mid-generation",
+            transport.sentDirectorDirectives.isEmpty(),
+        )
+        transport.emit(TransportEvent.OutputTranscriptDelta("D'accord"))
+        transport.emit(TransportEvent.TurnComplete)
+        advanceUntilIdle()
+        assertTrue(
+            "Expected in-phase [DIRECTOR] directive on TurnComplete after unaddressed L1 slip",
+            transport.sentDirectorDirectives.isNotEmpty(),
+        )
 
         // Incoming phone call (AudioFocus lost) pauses capture & flushes playback cleanly.
         routing.simulateFocusLost()

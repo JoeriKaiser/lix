@@ -64,15 +64,50 @@ class TargetTurnMatcher(
             (normPhonetic.length >= 3 && normSpoken.contains(normPhonetic))
     }
 
+    /**
+     * Returns true when [transcript] is an isolated utterance of [target] suitable for 1-to-1
+     * pitch contour comparison (never a multi-word sentence or a phrase with an extra syllable
+     * such as "不要辣" against 2-character "不要"). When [allowDroppedSyllable] is true (for
+     * [Tier1Match.PartialOmission]), allows 1 missing Hanzi so dropped-syllable turns stay replayable.
+     */
+    fun isIsolatedPhraseMatch(
+        transcript: String,
+        target: SkillItem,
+        language: TargetLanguage,
+        allowDroppedSyllable: Boolean = false,
+    ): Boolean {
+        if (language == TargetLanguage.MANDARIN) {
+            val spoken = phonetics.extractHanziOnly(transcript)
+            val expected = phonetics.extractHanziOnly(target.targetScript)
+            if (spoken.isEmpty() || expected.isEmpty()) return false
+            val minLen = if (allowDroppedSyllable) (expected.length - 1).coerceAtLeast(1) else expected.length
+            return spoken.length in minLen..expected.length
+        }
+        val spoken = transcript.lowercase().replace(Regex("[\\p{Punct}\\s]+"), "")
+        val expected = target.targetScript.lowercase().replace(Regex("[\\p{Punct}\\s]+"), "")
+        if (spoken.isEmpty() || expected.isEmpty()) return false
+        val minLen = if (allowDroppedSyllable) (expected.length / 2).coerceAtLeast(1) else (expected.length - 2).coerceAtLeast(1)
+        return spoken.length in minLen..(expected.length + 2)
+    }
+
     fun isMetaOrHelpTurn(
         transcript: String,
         language: TargetLanguage,
     ): Boolean {
+        val lower = transcript.lowercase().trim()
+        if (lower.isEmpty()) return false
+
+        val latinWordCount = LATIN_WORD_REGEX.findAll(lower).count()
+        // Explicit bridge-language help/translation questions (e.g. "What does 欢迎光临 mean?"
+        // or "How do I say 'no'? Thank you.") are meta even when quoting a target-script word
+        // or followed by a polite closing sentence.
+        if (latinWordCount >= 2 && META_HELP_PATTERNS.any { pattern -> lower.contains(pattern) }) {
+            return true
+        }
         if (language == TargetLanguage.MANDARIN && phonetics.containsHanzi(transcript)) {
             return false
         }
-        val lower = transcript.lowercase().trim()
-        if (lower.endsWith("?")) return true
+        if (lower.contains('?')) return true
         return META_HELP_PATTERNS.any { pattern -> lower.contains(pattern) }
     }
 
@@ -106,8 +141,23 @@ class TargetTurnMatcher(
     }
 
     companion object {
+        private val LATIN_WORD_REGEX = Regex("[a-zA-Z\\u00C0-\\u024F']+")
         private val META_HELP_PATTERNS = listOf(
+            "how do i say",
+            "how do you say",
+            "how to say",
+            "what does",
+            "what is that",
+            "comment dit-on",
+            "comment on dit",
+            "que veut dire",
             "no idea",
+            "no clue",
+            "didn't understand",
+            "did not understand",
+            "don't understand",
+            "do not understand",
+            "what did you say",
             "don't remember",
             "do not remember",
             "forgot",
@@ -122,8 +172,20 @@ class TargetTurnMatcher(
             "slower",
             "help me",
             "remind me",
+            "doesn't make sense",
+            "does not make sense",
+            "makes no sense",
+            "i just asked",
+            "i already",
+            "i did",
+            "you already",
             "je ne sais pas",
+            "je ne comprends pas",
+            "j'ai pas compris",
             "je ne me souviens",
+            "ce n'est pas logique",
+            "je viens de",
+            "j'ai déjà",
             "répète",
         )
     }

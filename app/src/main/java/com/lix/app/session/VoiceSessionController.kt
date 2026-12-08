@@ -3,6 +3,7 @@ package com.lix.app.session
 import com.lix.app.audio.AdaptiveSilenceGate
 import com.lix.app.audio.PcmSignalProcessor
 import com.lix.app.audio.TurnAudioBuffer
+import com.lix.app.audio.TurnRecordingRingBuffer
 import com.lix.app.domain.model.AudioMetrics
 import com.lix.app.domain.model.BridgeLanguage
 import com.lix.app.domain.model.CallDebriefSummary
@@ -12,6 +13,7 @@ import com.lix.app.domain.model.EpisodeDefinition
 import com.lix.app.domain.model.PlacementResult
 import com.lix.app.domain.model.ProficiencyLevel
 import com.lix.app.domain.model.QuickAction
+import com.lix.app.domain.model.RecordedTurnClip
 import com.lix.app.domain.model.SessionRecord
 import com.lix.app.domain.model.SessionScorecard
 import com.lix.app.domain.model.Speaker
@@ -92,6 +94,7 @@ class VoiceSessionController(
     private val silenceGate = AdaptiveSilenceGate()
     private val userSpeakingFlag = AtomicBoolean(false)
     private val turnAudioBuffer = TurnAudioBuffer()
+    private val turnRecordingRingBuffer = TurnRecordingRingBuffer()
 
     private val _callState = MutableStateFlow<CallState>(CallState.Idle)
     val callState: StateFlow<CallState> = _callState.asStateFlow()
@@ -313,6 +316,7 @@ class VoiceSessionController(
         userSpeakingFlag.set(false)
         silenceGate.reset()
         turnAudioBuffer.clear()
+        turnRecordingRingBuffer.clear()
         _framesGated.value = 0L
         _isMuted.value = false
         _whisperHint.value = null
@@ -363,6 +367,8 @@ class VoiceSessionController(
 
         val wasPlacement = isPlacementMode
         val finishedPlan = activePlan
+        val capturedReplayItems = turnRecordingRingBuffer.selectReplayFixItems()
+        turnRecordingRingBuffer.clear()
         isPlacementMode = false
         val entriesToPersist = finalizeAllEntries(_transcript.value)
         val startedAt = sessionStartedAtMs
@@ -454,12 +460,15 @@ class VoiceSessionController(
 
                 _debriefSummary.value = CallDebriefSummary(
                     sessionId = savedSessionId,
+                    language = lang,
                     episodeId = finishedPlan?.episodeId,
                     episodeTitle = finishedPlan?.themeTitle ?: "${lang.displayName} Session",
                     durationSeconds = spokenSecs,
                     scorecard = directorReport.scorecard,
                     skillUpdates = directorReport.skillUpdates,
                     crossSessionColdWins = directorReport.crossSessionColdWins,
+                    completedSessionCount = finishedPlan?.completedSessionCount ?: 0,
+                    replayFixItems = capturedReplayItems,
                 )
 
                 // Run cheap async post-call analysis for annotated notes and memory enrichment.
@@ -744,6 +753,20 @@ class VoiceSessionController(
                 lastTutorTurnCompleteAtMs = now
                 audioPlayback.markTurnComplete()
                 _transcript.value = finalizeAllEntries(_transcript.value)
+                if (!isPlacementMode && transportReady.get()) {
+                    val prevPhrase = _directorHud.value.activeTargetPhrase
+                    val steering = director.onTutorTurnComplete(
+                        tutorTranscript = lastCompletedTutorTranscript,
+                        nowMs = now,
+                    )
+                    _directorHud.value = steering.hud
+                    if (steering.hud.activeTargetPhrase != prevPhrase) {
+                        _whisperHint.value = null
+                    }
+                    steering.silentDirective?.let { directive ->
+                        transport.sendSilentDirectorDirective(directive)
+                    }
+                }
                 if (_callState.value is CallState.Active) {
                     _callState.value = CallState.Active(
                         if (mutedFlag.get() || focusPausedFlag.get()) TurnPhase.MUTED else TurnPhase.LISTENING,
@@ -782,7 +805,7 @@ class VoiceSessionController(
 
         val prevPhrase = _directorHud.value.activeTargetPhrase
         val hasTurnAudio = turnPcm.size >= TurnAudioBuffer.MIN_AUDITABLE_BYTES
-        val outcome = director.onUserTurnFinalized(
+        val outcome = director.observeUserTurn(
             userTranscript = text,
             lastTutorTranscript = lastCompletedTutorTranscript,
             onsetMs = onset,
@@ -795,8 +818,22 @@ class VoiceSessionController(
             _whisperHint.value = null
         }
 
-        outcome.silentDirective?.let { directive ->
-            transport.sendSilentDirectorDirective(directive)
+        val evaluated = outcome.evaluatedItem
+        if (hasTurnAudio && evaluated != null && outcome.isContourComparable) {
+            turnRecordingRingBuffer.record(
+                RecordedTurnClip(
+                    itemId = evaluated.id,
+                    targetScript = evaluated.targetScript,
+                    sandhiPhonetic = evaluated.sandhiPhonetic,
+                    gloss = evaluated.glossFor(activeBridge),
+                    orthographyNote = evaluated.orthographyNote,
+                    userTranscript = text,
+                    onsetMs = onset,
+                    hadErrorOrRetry = outcome.hadErrorOrRetry,
+                    pcm16kBytes = turnPcm,
+                    turnEntryId = entryId,
+                ),
+            )
         }
 
         val pendingAudit = outcome.needsAsyncAudit ?: return
@@ -820,13 +857,13 @@ class VoiceSessionController(
             if (sessionTokenGen.get() != sessionToken) return@launch
             val postOutcome = director.onAsyncAuditResult(pendingAudit, verdict, clockMs())
             _directorHud.value = postOutcome.hud
+            if (postOutcome.hadErrorOrRetry) {
+                turnRecordingRingBuffer.markTurnAsError(pendingAudit.transcriptEntryId, pendingAudit.itemId)
+            }
             val healed = postOutcome.healedUserTranscript
             val targetEntryId = pendingAudit.transcriptEntryId
             if (!healed.isNullOrBlank() && targetEntryId != null) {
                 replaceTranscriptEntryText(targetEntryId, healed)
-            }
-            postOutcome.silentDirective?.let { directive ->
-                transport.sendSilentDirectorDirective(directive)
             }
         }
     }

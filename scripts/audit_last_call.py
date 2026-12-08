@@ -1,10 +1,45 @@
 #!/usr/bin/env python3
 """Pulls lix_sessions.db and recent logcat from a connected adb device and prints a call scorecard."""
 
+import re
 import sqlite3
 import subprocess
 import sys
 import tempfile
+
+
+STAGE0_BACKCHANNEL_HANZI = set("好的对是没问题吧吗呢了这那一二三四五六七八九十块元茶请给有很")
+
+
+def compute_tutor_l2_stats(
+    lang: str,
+    transcript_rows: list[tuple[int, str, str]],
+    known_scripts: list[str],
+) -> str | None:
+    tutor_turns = [txt for _, spk, txt in transcript_rows if spk == "TUTOR"]
+    if not tutor_turns:
+        return None
+    if lang == "zh-CN":
+        pattern = re.compile(r"[\u4e00-\u9fff]")
+    elif lang == "ja-JP":
+        pattern = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
+    else:
+        return None
+    turns_with_l2 = sum(1 for t in tutor_turns if pattern.search(t))
+    all_l2_chars = [ch for t in tutor_turns for ch in pattern.findall(t)]
+    total_l2_chars = len(all_l2_chars)
+    pct = (turns_with_l2 / len(tutor_turns)) * 100.0
+    warn = "  [WARN: below Stage 0 L2 floor]" if pct < 50.0 else ""
+
+    vocab_suffix = ""
+    if lang == "zh-CN" and total_l2_chars > 0:
+        known_hanzi = STAGE0_BACKCHANNEL_HANZI | {ch for s in known_scripts for ch in pattern.findall(s)}
+        in_vocab = sum(1 for ch in all_l2_chars if ch in known_hanzi)
+        in_vocab_pct = (in_vocab / total_l2_chars) * 100.0
+        vocab_warn = " [WARN: untaught overflow]" if in_vocab_pct < 70.0 else ""
+        vocab_suffix = f" | {in_vocab_pct:.0f}% known-vocab{vocab_warn}"
+
+    return f"{turns_with_l2}/{len(tutor_turns)} turns ({pct:.0f}%, {total_l2_chars} chars{vocab_suffix}){warn}"
 
 
 def adb(args: list[str], binary: bool = False):
@@ -48,6 +83,22 @@ def main() -> int:
         else:
             print("  (No v3 scorecard saved for this session)")
 
+        transcript_rows = conn.execute(
+            "SELECT seq, speaker, text FROM transcript_entries WHERE session_id = ? ORDER BY seq",
+            (sid,),
+        ).fetchall()
+
+        known_scripts = [
+            r[0]
+            for r in conn.execute(
+                "SELECT target_script FROM skill_items WHERE language_code = ? AND mastery_stage != 'NEW'",
+                (lang,),
+            ).fetchall()
+        ]
+        l2_stats = compute_tutor_l2_stats(lang, transcript_rows, known_scripts)
+        if l2_stats:
+            print(f"  Tutor L2 presence: {l2_stats}")
+
         skills = conn.execute(
             "SELECT mastery_stage, COUNT(*) FROM skill_items WHERE language_code = ? GROUP BY mastery_stage",
             (lang,),
@@ -59,10 +110,7 @@ def main() -> int:
             print(notes)
 
         print("\n=== TRANSCRIPT ===")
-        for seq, spk, txt in conn.execute(
-            "SELECT seq, speaker, text FROM transcript_entries WHERE session_id = ? ORDER BY seq",
-            (sid,),
-        ):
+        for seq, spk, txt in transcript_rows:
             print(f"  [{seq:02d}] {spk:6s}: {txt}")
 
     try:
@@ -74,6 +122,17 @@ def main() -> int:
             directives = sum(1 for l in logs.splitlines() if "Injected silent [DIRECTOR]" in l)
             audio_audits = sum(1 for l in logs.splitlines() if "Blind audio audit" in l)
             disconnect_lines = [l for l in logs.splitlines() if "Disconnecting transport" in l]
+            director_lines = [
+                l.split("LixDirector: ", 1)[1]
+                for l in logs.splitlines()
+                if "LixDirector: " in l
+            ]
+            injected_lines = [
+                l.split("Injected silent [DIRECTOR] ", 1)[1]
+                for l in logs.splitlines()
+                if "Injected silent [DIRECTOR] " in l
+            ]
+            replay_lines = [l.split("ReplayFix: ", 1)[1] for l in logs.splitlines() if "ReplayFix: " in l]
             print(f"\n=== RUNTIME TELEMETRY (PID {pid}) ===")
             print(f"  Choreographer jank events : {jank}")
             print(f"  AudioTrack underruns      : {underruns}")
@@ -81,6 +140,18 @@ def main() -> int:
             print(f"  Blind audio audits        : {audio_audits}")
             if disconnect_lines:
                 print(f"  Transport stats           : {disconnect_lines[-1].split('Disconnecting transport ')[-1]}")
+            if director_lines:
+                print("\n=== DIRECTOR DECISIONS ===")
+                for line in director_lines[-30:]:
+                    print(f"  {line}")
+            if injected_lines:
+                print("\n=== INJECTED [DIRECTOR] CUES ===")
+                for line in injected_lines[-20:]:
+                    print(f"  {line}")
+            if replay_lines:
+                print("\n=== REPLAY & FIX CONTOURS ===")
+                for line in replay_lines:
+                    print(f"  {line}")
     except Exception as exc:
         print(f"\n(Skipped logcat telemetry: {exc})")
 

@@ -46,6 +46,7 @@ Ask for clarification before proceeding when requirements are ambiguous, or when
 
 Tracing a feature from the UI down one read path is not enough. Before proposing a plan or editing code that reads, transforms, or persists state:
 
+- **Zoom out before proposing fixes or making architectural assumptions.** Do not jump straight to symptom patches. Inspect end-to-end timing, cross-plane interactions, and system invariants first, and verify whether the underlying mechanism itself is flawed before recommending a change. Zooming out to find the strongest first-principles solution is the norm for this codebase.
 - **Read both the write path and the read path.** Check how `SqliteSessionRepository` writes and migrates columns, how `VoiceSessionController` feeds `PedagogicalDirector`, and how `MandarinPhoneticsEngine` normalizes text before Tier 1 matching.
 - **Read the canonical document, not just its headings.** `pedagogy-v2-blueprint.md` and `docs/research/` carry empirically verified wire behavior, timing floors, and grading rules that summaries drop.
 - **Reuse existing domain definitions.** Match existing definitions of mastery stages, tapering stages, cold recall, onset latency, and script tiers rather than inventing a second definition in a sibling class.
@@ -86,7 +87,7 @@ Lix splits runtime responsibilities across four planes. Respect these boundaries
 
 Do not break or work around these empirically verified rules without re-testing against live APIs and device telemetry.
 
-- **Silent mid-call steering:** Backstage `[DIRECTOR]` directives go through `VoiceSessionTransport.sendSilentDirectorDirective` using `clientContent` with `turnComplete = false`. This is verified silent on `gemini-4-live` and avoids `toolCall` roundtrips. Never let `[DIRECTOR]` directives be spoken aloud.
+- **Silent mid-call steering (in-phase at `TurnComplete`):** Backstage `[DIRECTOR]` stage notes go through `VoiceSessionTransport.sendSilentDirectorDirective` using `clientContent` with `turnComplete = false`. This is verified silent on `gemini-4-live` and avoids `toolCall` roundtrips. Never let `[DIRECTOR]` notes be spoken aloud. Because `audioStreamEnd` triggers model generation immediately while `VoiceActivity(false)` arrives 100 to 300 ms later, never emit `[DIRECTOR]` directives on `VoiceActivity(false)` or mid-generation (that causes 1-turn phase lag); emit sparse macro stage notes only on `TurnComplete` between turns while idle.
 - **Free-tier safe turn auditing:** Tier 1 runs locally (0 ms, 0 API calls) via `MandarinPhoneticsEngine` normalization. Tier 2 (`GeminiTurnAuditor`, backed by `gemini-flash-lite-latest` with fallback) runs only when an active target turn is ambiguous.
 - **Blind audio audits:** When `GeminiTurnAuditor` audits raw 16 kHz turn PCM, the prompt must stay strictly blind and never include the expected target phrase. Passing the expected phrase causes confirmation hallucination and defeats syllable-drop detection.
 - **Reference TTS (Milestone 3):** Cached native WAV clips use `gemini-3.8-flash-tts` behind a port (avoid `gemini-3.8-flash-lite-tts`, which timed out past 12 s in live probes).
@@ -115,7 +116,7 @@ Lix is currently in active experimentation. Keep dependencies lean and avoid spe
 - **Language and JVM:** Kotlin 2.3.20, Java 21 toolchain.
 - **Build tooling:** Android Gradle Plugin 9.0.1, Gradle 9.1.0, Version Catalog (`gradle/libs.versions.toml`). `compileSdk = 36`, `targetSdk = 36`, `minSdk = 29`.
 - **UI:** Jetpack Compose (BOM `2026.03.01`), Material 3, edge-to-edge via `enableEdgeToEdge()` in `MainActivity`.
-- **Networking and serialization:** OkHttp 4.12.0, KotlinX Coroutines 1.10.2, KotlinX Serialization JSON 1.8.1.
+- **Networking, serialization, and ML:** OkHttp 4.12.0, KotlinX Coroutines 1.10.2, KotlinX Serialization JSON 1.8.1, ONNX Runtime Android 1.24.3 (for 132 KB SwiftF0 pitch model).
 - **Testing:** JUnit 4 + `kotlinx-coroutines-test` in `app/src/test` for fast JVM unit tests.
 
 ### Package structure
@@ -124,18 +125,18 @@ Lix is currently in active experimentation. Keep dependencies lean and avoid spe
 com.lix.app
 ├── LixApplication.kt       # Holds AppContainer
 ├── MainActivity.kt         # Single Activity, edge-to-edge, audio permissions
-├── audio/                  # AudioRecord, AudioTrack, silence gate, PCM DSP, WAV encoder
+├── audio/                  # AudioRecord, AudioTrack, silence gate, clip player, WAV codec, SwiftF0 ONNX extractor
 ├── data/                   # SQLite repository, SharedPreferences, starter curriculum, episode catalog
 ├── di/                     # AppContainer manual dependency graph
 ├── domain/
-│   ├── model/              # Pure Kotlin domain models (audio, language, pedagogy, episodes, session)
-│   └── port/               # Ports.kt interfaces for audio, transport, auditing, episodes, storage
-├── pedagogy/               # PedagogicalDirector FSM, PlacementDirector, SpokenFsrsScheduler
-├── phonetics/              # Offline Mandarin CC-CEDICT trie and tone-sandhi engine
+│   ├── model/              # Pure Kotlin domain models (audio, acoustic, language, pedagogy, episodes, session)
+│   └── port/               # Ports.kt interfaces for audio, transport, auditing, reference TTS, pitch, episodes, storage
+├── pedagogy/               # PedagogicalDirector FSM, TargetTurnMatcher, DirectorPromptBuilder, PlacementDirector, FSRS-5
+├── phonetics/              # Offline Mandarin CC-CEDICT trie, tone-sandhi engine, Chao 1-5 PitchContourAnalyzer
 ├── service/                # Foreground microphone service for active calls
-├── session/                # VoiceSessionController orchestrating call lifecycle
-├── transport/gemini/       # Gemini Live WebSocket, blind TurnAuditor, PostSessionAnalyzer, PlacementEvaluator
-└── ui/                     # CallViewModel, HomeScreen, CallScreen, ScenePropCard, WhisperHint, Debrief, theme
+├── session/                # VoiceSessionController and ReplayFixCoordinator
+├── transport/gemini/       # Gemini Live WebSocket, shared REST client, TurnAuditor, ReferenceTts, Analyzer, Placement
+└── ui/                     # CallViewModel, HomeScreen, CallScreen, ReplayFixCard, ScenePropCard, WhisperHint, sheets, theme
 ```
 
 ---
@@ -146,6 +147,7 @@ com.lix.app
 - **Honest reporting:** Never report a check or gate as passing unless it was actually run and succeeded. State any skipped check and the reason.
 - **Documentation-only changes:** Verify links and consistency with the codebase; do not run unrelated Gradle builds solely for ceremony.
 - **Device call audits:** After testing live voice or pedagogy changes on a connected device, run `make audit-call` (`python3 ./scripts/audit_last_call.py`) and check the scorecard, jank count, and `AudioTrack` underruns.
+- **Dogfooding telemetry by default:** Whenever adding or changing a pedagogy, audio, acoustic, or scoring subsystem (for example pitch contours, turn auditing, or floor gating), emit compact, structured logcat telemetry (never logging secrets or credentials) and surface it in `scripts/audit_last_call.py` so real device sessions can be evaluated quantitatively rather than by feel alone.
 - **Meaningful tests:** Add or update deterministic JVM unit tests in `app/src/test` for FSM transitions, FSRS scheduling, phonetics/sandhi rules, protocol parsing, and signal-processing edge cases. Test behavior through `Ports.kt` fakes rather than brittle internals, and never call external networks from unit tests.
 - **Accessibility and layout:** Keep `enableEdgeToEdge()` with proper status/navigation bar insets, minimum 48 dp touch targets, readable contrast (WCAG 2.2 AA), clear screen-reader labels for icon buttons, and stable layouts during state changes.
 

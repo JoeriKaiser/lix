@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -48,6 +49,9 @@ fun DebriefScreen(
     debrief: CallDebriefSummary,
     onDone: () -> Unit,
     onPracticeAgain: () -> Unit,
+    onPlayReplayUser: (itemId: String) -> Unit,
+    onPlayReplayNative: (itemId: String, slow: Boolean) -> Unit,
+    onToggleReplayRetry: (itemId: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val doneInteraction = remember { MutableInteractionSource() }
@@ -129,6 +133,27 @@ fun DebriefScreen(
                     MetricColumn(floorPct, "Talk time", Modifier.weight(1f))
                     MetricColumn("${sc.coldRecallsPassed}", "Cold wins", Modifier.weight(1f))
                 }
+            }
+        }
+
+        if (debrief.replayFixItems.isNotEmpty()) {
+            item(key = "replay_fix_header") {
+                Text(
+                    text = "30s Replay & Fix",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = LixColors.TextPrimary,
+                    modifier = Modifier
+                        .padding(horizontal = 4.dp)
+                        .semantics { heading() },
+                )
+            }
+            items(debrief.replayFixItems, key = { "replay_${it.itemId}" }) { item ->
+                ReplayFixCard(
+                    item = item,
+                    onPlayUser = { onPlayReplayUser(item.itemId) },
+                    onPlayNative = { slow -> onPlayReplayNative(item.itemId, slow) },
+                    onToggleRetry = { onToggleReplayRetry(item.itemId) },
+                )
             }
         }
 

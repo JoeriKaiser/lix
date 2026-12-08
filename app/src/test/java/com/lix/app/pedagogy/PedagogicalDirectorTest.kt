@@ -365,5 +365,9 @@ class PedagogicalDirectorTest {
         // Saying the full Mandarin target phrase must NOT false-trigger an L1 slip.
         val clean = director.onUserTurnFinalized("我要咖啡", onsetMs = 1_000, nowMs = 1_025_000L)
         assertEquals(1, clean.hud.auditorCatches)
+
+        // Unrelated conversational banter must NOT be tagged as an evaluated recording of active.skill.
+        val banter = director.onUserTurnFinalized("好的", onsetMs = 900, nowMs = 1_040_000L)
+        assertNull("Unrelated banter should not overwrite active target clip", banter.evaluatedItem)
     }
 }

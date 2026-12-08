@@ -4,6 +4,7 @@ import com.lix.app.domain.model.BridgeLanguage
 import com.lix.app.domain.model.EpisodeDefinition
 import com.lix.app.domain.model.EpisodeProgressRecord
 import com.lix.app.domain.model.LearnerMemory
+import com.lix.app.domain.model.PitchFrame
 import com.lix.app.domain.model.PlacementResult
 import com.lix.app.domain.model.PracticeDayRecord
 import com.lix.app.domain.model.SessionAnalysisResult
@@ -122,6 +123,57 @@ interface PlacementEvaluatorPort {
         bridgeLanguage: BridgeLanguage,
         entries: List<TranscriptEntry>,
     ): PlacementResult?
+}
+
+data class ReferenceAudioClip(
+    val wavBytes: ByteArray,
+    val voiceName: String,
+    val fromCache: Boolean,
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is ReferenceAudioClip) return false
+        return voiceName == other.voiceName &&
+            fromCache == other.fromCache &&
+            wavBytes.contentEquals(other.wavBytes)
+    }
+
+    override fun hashCode(): Int {
+        var result = wavBytes.contentHashCode()
+        result = 31 * result + voiceName.hashCode()
+        result = 31 * result + fromCache.hashCode()
+        return result
+    }
+}
+
+/**
+ * Generates and caches clean pure-target native WAV reference clips (e.g. via gemini-3.8-flash-tts)
+ * using blocked single-talker (sessions 1-5) to multi-talker HVPT rotation (session 6+).
+ */
+interface ReferenceTtsPort {
+    suspend fun getReferenceClip(
+        apiKey: String,
+        language: TargetLanguage,
+        itemId: String,
+        phraseText: String,
+        completedSessionCount: Int,
+    ): ReferenceAudioClip?
+}
+
+/**
+ * On-device fundamental frequency (F0) pitch extractor operating on 16 kHz mono 16-bit PCM.
+ */
+interface PitchExtractorPort {
+    suspend fun extractPitch(pcm16kMono: ByteArray): List<PitchFrame>
+}
+
+/**
+ * Plays short local PCM or WAV review clips on the post-call Replay & Fix card.
+ */
+interface ClipPlaybackPort {
+    fun playPcm16k(pcm16kBytes: ByteArray)
+    fun playWav(wavBytes: ByteArray, speed: Float = 1.0f)
+    fun stop()
 }
 
 interface SessionRepository {

@@ -4,26 +4,38 @@ import android.content.Context
 import android.util.Log
 import com.lix.app.audio.AndroidAudioCapture
 import com.lix.app.audio.AndroidAudioPlayback
+import com.lix.app.audio.AndroidClipPlayer
 import com.lix.app.audio.AudioSessionCoordinator
+import com.lix.app.audio.SwiftF0PitchExtractor
 import com.lix.app.data.AssetEpisodeCatalog
 import com.lix.app.data.SharedPrefsAppPreferences
 import com.lix.app.data.SqliteSessionRepository
 import com.lix.app.domain.port.AppPreferencesPort
+import com.lix.app.domain.port.AudioCapturePort
+import com.lix.app.domain.port.ClipPlaybackPort
 import com.lix.app.domain.port.EpisodeCatalogPort
+import com.lix.app.domain.port.PitchExtractorPort
+import com.lix.app.domain.port.ReferenceTtsPort
 import com.lix.app.domain.port.SessionRepository
 import com.lix.app.pedagogy.PedagogicalDirector
 import com.lix.app.phonetics.MandarinPhoneticsEngine
 import com.lix.app.service.VoiceCallForegroundService
+import com.lix.app.session.ReplayFixCoordinator
 import com.lix.app.session.VoiceSessionController
 import com.lix.app.transport.gemini.GeminiLiveTransport
 import com.lix.app.transport.gemini.GeminiPlacementEvaluator
 import com.lix.app.transport.gemini.GeminiPostSessionAnalyzer
+import com.lix.app.transport.gemini.GeminiReferenceTtsClient
 import com.lix.app.transport.gemini.GeminiRestClient
 import com.lix.app.transport.gemini.GeminiTurnAuditor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import java.io.File
 
 /**
  * Explicit manual dependency graph. No reflection or codegen magic.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class AppContainer(appContext: Context) {
     val preferences: AppPreferencesPort = SharedPrefsAppPreferences(appContext)
     val sessionRepository: SessionRepository = SqliteSessionRepository(appContext)
@@ -32,9 +44,11 @@ class AppContainer(appContext: Context) {
     val mandarinPhonetics: MandarinPhoneticsEngine = loadMandarinPhonetics(appContext)
 
     private val wsOkHttpClient = GeminiLiveTransport.defaultOkHttpClient()
-    private val geminiRestClient = GeminiRestClient(GeminiRestClient.defaultOkHttpClient())
+    private val restOkHttpClient = GeminiRestClient.defaultOkHttpClient()
+    private val geminiRestClient = GeminiRestClient(restOkHttpClient)
+    private val audioLifecycleDispatcher = Dispatchers.IO.limitedParallelism(1)
     private val audioRouting = AudioSessionCoordinator(appContext)
-    private val audioCapture = AndroidAudioCapture()
+    val audioCapture: AudioCapturePort = AndroidAudioCapture()
     private val audioPlayback = AndroidAudioPlayback()
     private val transport = GeminiLiveTransport(wsOkHttpClient)
     private val callService = VoiceCallForegroundService.createPort(appContext)
@@ -42,6 +56,24 @@ class AppContainer(appContext: Context) {
     private val turnAuditor = GeminiTurnAuditor(geminiRestClient)
     private val postSessionAnalyzer = GeminiPostSessionAnalyzer(geminiRestClient)
     private val placementEvaluator = GeminiPlacementEvaluator(geminiRestClient)
+
+    val referenceTts: ReferenceTtsPort = GeminiReferenceTtsClient(
+        cacheRootDir = File(appContext.cacheDir, "ref_tts"),
+        okHttpClient = restOkHttpClient,
+    )
+    val pitchExtractor: PitchExtractorPort = SwiftF0PitchExtractor(appContext)
+    val clipPlayer: ClipPlaybackPort = AndroidClipPlayer()
+
+    val replayFixCoordinator = ReplayFixCoordinator(
+        referenceTts = referenceTts,
+        pitchExtractor = pitchExtractor,
+        clipPlayback = clipPlayer,
+        audioCapture = audioCapture,
+        onNonFatalError = { operation, error ->
+            Log.w(TAG, "ReplayFixCoordinator $operation failed: ${error.message}", error)
+        },
+        audioLifecycleDispatcher = audioLifecycleDispatcher,
+    )
 
     val sessionController = VoiceSessionController(
         audioRouting = audioRouting,
@@ -58,6 +90,7 @@ class AppContainer(appContext: Context) {
         onNonFatalError = { operation, error ->
             Log.w(TAG, "VoiceSessionController $operation failed: ${error.message}", error)
         },
+        audioLifecycleDispatcher = audioLifecycleDispatcher,
     )
 
     private fun loadMandarinPhonetics(context: Context): MandarinPhoneticsEngine = try {

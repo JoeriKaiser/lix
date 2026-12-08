@@ -107,12 +107,15 @@ data class SkillUpdateSummary(
 
 data class CallDebriefSummary(
     val sessionId: Long,
+    val language: TargetLanguage = TargetLanguage.MANDARIN,
     val episodeId: String?,
     val episodeTitle: String,
     val durationSeconds: Int,
     val scorecard: SessionScorecard,
     val skillUpdates: List<SkillUpdateSummary>,
     val crossSessionColdWins: Int,
+    val completedSessionCount: Int = 0,
+    val replayFixItems: List<ReplayFixItem> = emptyList(),
     val annotatedNotes: String = "",
 )
 

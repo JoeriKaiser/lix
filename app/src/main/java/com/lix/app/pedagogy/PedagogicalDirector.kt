@@ -26,6 +26,7 @@ data class PlannedSession(
     val settingSummary: String,
     val isFluencySession: Boolean,
     val taperingStage: TaperingStage,
+    val completedSessionCount: Int = 0,
     val dueReviewItems: List<SkillItem>,
     val newItems: List<SkillItem>,
     val systemInstruction: String,
@@ -36,6 +37,8 @@ data class DirectorTurnOutcome(
     val silentDirective: String? = null,
     val needsAsyncAudit: PendingAsyncAudit? = null,
     val healedUserTranscript: String? = null,
+    val evaluatedItem: SkillItem? = null,
+    val hadErrorOrRetry: Boolean = false,
     val hud: DirectorHudSnapshot,
 )
 
@@ -261,6 +264,7 @@ class PedagogicalDirector(
             settingSummary = settingSummary,
             isFluencySession = fluencyDue,
             taperingStage = taperingStage,
+            completedSessionCount = completedSessionCount,
             dueReviewItems = selectedReviews,
             newItems = selectedNew,
             systemInstruction = systemInstruction,
@@ -371,7 +375,12 @@ class PedagogicalDirector(
             active.hadL1Slip = true
             active.requiredPrompt = true
             val directive = "Next beat: learner used ${activeBridge.displayName} for '${slippedItem.glossFor(activeBridge)}' (${slippedItem.targetScript} / ${slippedItem.sandhiPhonetic}). If you have not already elicited it, invite them playfully to say it in ${activeLanguage.displayName} without saying the answer first, and end with a clear question."
-            return DirectorTurnOutcome(silentDirective = directive, hud = currentHud())
+            return DirectorTurnOutcome(
+                silentDirective = directive,
+                evaluatedItem = slippedItem,
+                hadErrorOrRetry = true,
+                hud = currentHud(),
+            )
         }
 
         // 2. Deterministic Tier 1 match against active target
@@ -382,7 +391,12 @@ class PedagogicalDirector(
         return when (matchResult) {
             Tier1Match.Exact -> {
                 val directive = advanceAfterSuccess(active, wasPrimedByTutor, onsetMs, nowMs)
-                DirectorTurnOutcome(silentDirective = directive, hud = currentHud())
+                DirectorTurnOutcome(
+                    silentDirective = directive,
+                    evaluatedItem = active.skill,
+                    hadErrorOrRetry = false,
+                    hud = currentHud(),
+                )
             }
 
             is Tier1Match.PartialOmission -> {
@@ -401,6 +415,8 @@ class PedagogicalDirector(
                             transcriptEntryId = userTranscriptEntryId,
                             fallbackMissingElement = matchResult.missingPart,
                         ),
+                        evaluatedItem = active.skill,
+                        hadErrorOrRetry = false,
                         hud = currentHud(),
                     )
                 } else {
@@ -411,7 +427,12 @@ class PedagogicalDirector(
                         nowMs = nowMs,
                         audioConfirmed = false,
                     )
-                    DirectorTurnOutcome(silentDirective = directive, hud = currentHud())
+                    DirectorTurnOutcome(
+                        silentDirective = directive,
+                        evaluatedItem = active.skill,
+                        hadErrorOrRetry = true,
+                        hud = currentHud(),
+                    )
                 }
             }
 
@@ -428,11 +449,22 @@ class PedagogicalDirector(
                     val primedOther = lastTutorTranscript.isNotBlank() &&
                         matcher.matchesTarget(lastTutorTranscript, otherMatched.skill, activeLanguage)
                     val directive = advanceAfterSuccess(otherMatched, primedOther, onsetMs, nowMs)
-                    DirectorTurnOutcome(silentDirective = directive, hud = currentHud())
+                    DirectorTurnOutcome(
+                        silentDirective = directive,
+                        evaluatedItem = otherMatched.skill,
+                        hadErrorOrRetry = false,
+                        hud = currentHud(),
+                    )
                 } else {
-                    // Valid creative or conversational turn: advance forward pacing without scolding.
+                    // Valid creative or conversational turn: advance forward pacing without scolding
+                    // and do not label unrelated banter as a recording of active.skill.
                     val directive = selectNextPacingDirective(nowMs)
-                    DirectorTurnOutcome(silentDirective = directive, hud = currentHud())
+                    DirectorTurnOutcome(
+                        silentDirective = directive,
+                        evaluatedItem = null,
+                        hadErrorOrRetry = false,
+                        hud = currentHud(),
+                    )
                 }
             }
         }
@@ -472,7 +504,12 @@ class PedagogicalDirector(
                         nowMs = nowMs,
                         audioConfirmed = true,
                     )
-                    DirectorTurnOutcome(silentDirective = directive, hud = currentHud())
+                    DirectorTurnOutcome(
+                        silentDirective = directive,
+                        evaluatedItem = item.skill,
+                        hadErrorOrRetry = true,
+                        hud = currentHud(),
+                    )
                 }
 
                 Tier1Match.Ambiguous -> {
@@ -483,7 +520,12 @@ class PedagogicalDirector(
                         nowMs = nowMs,
                         audioConfirmed = true,
                     )
-                    DirectorTurnOutcome(silentDirective = directive, hud = currentHud())
+                    DirectorTurnOutcome(
+                        silentDirective = directive,
+                        evaluatedItem = item.skill,
+                        hadErrorOrRetry = true,
+                        hud = currentHud(),
+                    )
                 }
             }
         }
@@ -499,7 +541,12 @@ class PedagogicalDirector(
                 audioConfirmed = false,
             )
         }
-        return DirectorTurnOutcome(silentDirective = directive, hud = currentHud())
+        return DirectorTurnOutcome(
+            silentDirective = directive,
+            evaluatedItem = item.skill,
+            hadErrorOrRetry = !verdict.passed,
+            hud = currentHud(),
+        )
     }
 
     fun finishSession(sessionId: Long, nowMs: Long): FinishedDirectorReport {

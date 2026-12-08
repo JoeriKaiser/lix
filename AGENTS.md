@@ -115,7 +115,7 @@ Lix is currently in active experimentation. Keep dependencies lean and avoid spe
 - **Language and JVM:** Kotlin 2.3.20, Java 21 toolchain.
 - **Build tooling:** Android Gradle Plugin 9.0.1, Gradle 9.1.0, Version Catalog (`gradle/libs.versions.toml`). `compileSdk = 36`, `targetSdk = 36`, `minSdk = 29`.
 - **UI:** Jetpack Compose (BOM `2026.03.01`), Material 3, edge-to-edge via `enableEdgeToEdge()` in `MainActivity`.
-- **Networking and serialization:** OkHttp 4.12.0, KotlinX Coroutines 1.10.2, KotlinX Serialization JSON 1.8.1.
+- **Networking, serialization, and ML:** OkHttp 4.12.0, KotlinX Coroutines 1.10.2, KotlinX Serialization JSON 1.8.1, ONNX Runtime Android 1.24.3 (for 132 KB SwiftF0 pitch model).
 - **Testing:** JUnit 4 + `kotlinx-coroutines-test` in `app/src/test` for fast JVM unit tests.
 
 ### Package structure
@@ -124,18 +124,18 @@ Lix is currently in active experimentation. Keep dependencies lean and avoid spe
 com.lix.app
 ├── LixApplication.kt       # Holds AppContainer
 ├── MainActivity.kt         # Single Activity, edge-to-edge, audio permissions
-├── audio/                  # AudioRecord, AudioTrack, silence gate, PCM DSP, WAV encoder
+├── audio/                  # AudioRecord, AudioTrack, silence gate, clip player, WAV codec, SwiftF0 ONNX extractor
 ├── data/                   # SQLite repository, SharedPreferences, starter curriculum, episode catalog
 ├── di/                     # AppContainer manual dependency graph
 ├── domain/
-│   ├── model/              # Pure Kotlin domain models (audio, language, pedagogy, episodes, session)
-│   └── port/               # Ports.kt interfaces for audio, transport, auditing, episodes, storage
-├── pedagogy/               # PedagogicalDirector FSM, PlacementDirector, SpokenFsrsScheduler
-├── phonetics/              # Offline Mandarin CC-CEDICT trie and tone-sandhi engine
+│   ├── model/              # Pure Kotlin domain models (audio, acoustic, language, pedagogy, episodes, session)
+│   └── port/               # Ports.kt interfaces for audio, transport, auditing, reference TTS, pitch, episodes, storage
+├── pedagogy/               # PedagogicalDirector FSM, TargetTurnMatcher, DirectorPromptBuilder, PlacementDirector, FSRS-5
+├── phonetics/              # Offline Mandarin CC-CEDICT trie, tone-sandhi engine, Chao 1-5 PitchContourAnalyzer
 ├── service/                # Foreground microphone service for active calls
-├── session/                # VoiceSessionController orchestrating call lifecycle
-├── transport/gemini/       # Gemini Live WebSocket, blind TurnAuditor, PostSessionAnalyzer, PlacementEvaluator
-└── ui/                     # CallViewModel, HomeScreen, CallScreen, ScenePropCard, WhisperHint, Debrief, theme
+├── session/                # VoiceSessionController and ReplayFixCoordinator
+├── transport/gemini/       # Gemini Live WebSocket, shared REST client, TurnAuditor, ReferenceTts, Analyzer, Placement
+└── ui/                     # CallViewModel, HomeScreen, CallScreen, ReplayFixCard, ScenePropCard, WhisperHint, sheets, theme
 ```
 
 ---

@@ -54,7 +54,10 @@ class AppContainer(appContext: Context) {
     private val audioPlayback = AndroidAudioPlayback()
     private val transport = GeminiLiveTransport(wsOkHttpClient)
     private val callService = VoiceCallForegroundService.createPort(appContext)
-    private val director = PedagogicalDirector(mandarinPhonetics)
+    private val director = PedagogicalDirector(
+        phonetics = mandarinPhonetics,
+        onTelemetry = { message -> Log.i("LixDirector", message) },
+    )
     private val turnAuditor = GeminiTurnAuditor(geminiRestClient)
     private val postSessionAnalyzer = GeminiPostSessionAnalyzer(geminiRestClient)
     private val placementEvaluator = GeminiPlacementEvaluator(geminiRestClient)

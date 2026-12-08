@@ -241,6 +241,10 @@ class GeminiReferenceTtsClient(
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val RATE_REGEX = Regex("rate=(\\d+)")
 
+        // Fenrir is excluded for Mandarin reference clips: empirical Session 21 WAV analysis showed
+        // an ultra-narrow ~4.5-semitone bass span (87-113 Hz) that drops trailing neutral tones.
+        private val MANDARIN_HVPT_VOICES = listOf("Aoede", "Kore", "Puck", "Charon", "Zephyr")
+
         internal fun selectVoiceForSession(
             language: TargetLanguage,
             itemId: String,
@@ -249,7 +253,11 @@ class GeminiReferenceTtsClient(
             if (completedSessionCount < BLOCKED_TALKER_SESSION_LIMIT) {
                 return language.defaultVoiceName
             }
-            val pool = GeminiLiveConfig.SUGGESTED_VOICES
+            val pool = if (language == TargetLanguage.MANDARIN) {
+                MANDARIN_HVPT_VOICES
+            } else {
+                GeminiLiveConfig.SUGGESTED_VOICES
+            }
             val idx = Math.floorMod(completedSessionCount + itemId.hashCode(), pool.size)
             return pool[idx]
         }

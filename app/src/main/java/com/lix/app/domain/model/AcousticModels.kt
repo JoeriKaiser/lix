@@ -23,6 +23,7 @@ data class NormalizedContour(
     val maxHz: Float,
     val voicedFrameCount: Int,
     val usedSpanFloor: Boolean = false,
+    val hasSpeakerBounds: Boolean = false,
 ) {
     val isReliable: Boolean get() = points.size >= MIN_RELIABLE_POINTS && voicedFrameCount >= MIN_VOICED_FRAMES
 

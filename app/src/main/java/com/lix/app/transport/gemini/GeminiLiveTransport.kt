@@ -170,7 +170,7 @@ class GeminiLiveTransport(
         if (!setupReady.get() || directive.isBlank()) return
         val payload = GeminiLiveProtocol.encodeSilentDirectorDirective(directive)
         val ok = socket.send(payload)
-        Log.i(TAG, "Injected silent [DIRECTOR] ok=$ok: ${directive.take(120)}")
+        Log.i(TAG, "Injected silent [DIRECTOR] ok=$ok: ${directive.take(260)}")
     }
 
     override fun disconnect() {

@@ -30,7 +30,9 @@ internal object DirectorPromptBuilder {
             }
             "\nScene prop visible on screen (${prop.title}): $itemsText. Keep everything verbally self-sufficient so the learner can still follow hands-free with the screen locked."
         }.orEmpty()
-        val npcIntro = episode?.npcName?.let { " Your character name is $it." }.orEmpty()
+        val npcIntro = episode?.npcName?.let {
+            " Your character name is $it. Speak strictly in FIRST PERSON ('I', 'my') as $it. NEVER narrate yourself in third person (never say 'the vendor', 'he says', or 'let's ask him')."
+        }.orEmpty()
         val unlockedBlock = buildString {
             if (reviews.isNotEmpty()) {
                 appendLine("Practiced phrases available for this scene:")
@@ -69,8 +71,9 @@ internal object DirectorPromptBuilder {
             ${if (isFluency) "FLUENCY CALL: Introduce ZERO new vocabulary. Keep the scene lively and reactive while naturally recycling practiced phrases." else ""}
 
             Backstage [DIRECTOR] contract:
-            - Messages starting with [DIRECTOR] are hidden pacing cues for your upcoming beats.
-            - NEVER read "[DIRECTOR]" aloud and NEVER use meta-jargon like "target phrase", "unlocked words", "director", or "budget" in speech. Stay 100% in character.
+            - Messages starting with [DIRECTOR] are optional backstage stage notes for upcoming beats.
+            - ALWAYS respond naturally and coherently to whatever the learner just said FIRST. Never rewind the scene, never repeat a question the learner already answered, and never break conversation logic just to force a phrase.
+            - NEVER read "[DIRECTOR]" aloud and NEVER use meta-jargon like "target phrase", "unlocked words", "director", "stage note", or "budget" in speech. Stay 100% in character.
 
             Core conversation & pedagogy rules:
             - PROACTIVE HANDOFF & NEVER WRAP UP (CRITICAL): NEVER end a turn on bare praise or a dead statement, and NEVER say goodbye, wish the learner a great day, or end the scene on your own. Every single reply MUST end with a natural in-scene question, choice, or fresh complication that hands the microphone straight back to the learner. Once one mini-task finishes (like paying or ordering a coffee), immediately launch the next beat (for example spotting a second stall, checking a receipt, ordering a snack, or bumping into a friend).
@@ -98,13 +101,15 @@ internal object DirectorPromptBuilder {
         isReview: Boolean,
         settingSummary: String,
         isFluency: Boolean,
+        npcName: String? = null,
     ): String {
+        val personaCue = npcName?.let { " Speak directly in first person as $it." }.orEmpty()
         if (firstSkill == null) {
-            return "Start our ${language.displayName} session right now in scene ($settingSummary) with one short greeting and easy prompt."
+            return "Start our ${language.displayName} session right now in scene ($settingSummary) with one short greeting and easy prompt.$personaCue"
         }
         if (isFluency || isReview) {
-            return "Start our '$themeTitle' session right now in 1 short sentence. Test cold recall of '${firstSkill.glossFor(bridge)}' inside the scene WITHOUT saying the ${language.displayName} phrase first."
+            return "Start our '$themeTitle' session right now in 1 short sentence.$personaCue Test cold recall of '${firstSkill.glossFor(bridge)}' inside the scene WITHOUT saying the ${language.displayName} phrase first."
         }
-        return "Start our '$themeTitle' session right now. Set the scene in 1 short ${bridge.displayName} sentence ($settingSummary), introduce ONLY our first chunk '${firstSkill.targetScript}' (${firstSkill.sandhiPhonetic} = ${firstSkill.glossFor(bridge)}), pronounce it clearly in native ${language.displayName}, and ask for one articulation check."
+        return "Start our '$themeTitle' session right now.$personaCue Set the scene in 1 short ${bridge.displayName} sentence ($settingSummary), introduce ONLY our first chunk '${firstSkill.targetScript}' (${firstSkill.sandhiPhonetic} = ${firstSkill.glossFor(bridge)}), pronounce it clearly in native ${language.displayName}, and ask for one articulation check."
     }
 }

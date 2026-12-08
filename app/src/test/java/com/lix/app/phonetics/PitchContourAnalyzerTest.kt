@@ -118,6 +118,42 @@ class PitchContourAnalyzerTest {
     }
 
     @Test
+    fun `Session 21 regression - falling Tone 4 pair with trailing neutral tone passes against single-clip native without phantom register shift`() {
+        // Reproduces Session 21 tai_gui_le: learner voices tai (185->115) + gui (180->112) + low neutral le (108),
+        // while single-clip native only voices tai + gui (115->84, 120->88) without multi-clip speaker bounds.
+        val userFrames = linearSweepFrames(185f, 115f, 12) +
+            linearSweepFrames(180f, 112f, 12) +
+            linearSweepFrames(110f, 106f, 8)
+        val nativeFrames = linearSweepFrames(115f, 84f, 8) +
+            linearSweepFrames(120f, 88f, 8)
+
+        // Symmetric utterance normalization (as ReplayFixCoordinator uses when nativeBounds == null).
+        val userContour = PitchContourAnalyzer.normalize(userFrames)
+        val nativeContour = PitchContourAnalyzer.normalize(nativeFrames)
+        val comparison = requireNotNull(PitchContourAnalyzer.compare(userContour, nativeContour))
+
+        assertEquals(0f, comparison.registerShift, 0.001f)
+        assertTrue("Expected accurate Tone 4 + neutral contour match, got: $comparison", comparison.isGoodMatch)
+
+        // Flat wrong-tone utterance must still fail shape check cleanly.
+        val flatWrong = PitchContourAnalyzer.normalize(linearSweepFrames(150f, 152f, 24))
+        val wrongComp = requireNotNull(PitchContourAnalyzer.compare(flatWrong, nativeContour))
+        assertFalse("Flat tone must still fail against falling tai_gui_le", wrongComp.isGoodMatch)
+    }
+
+    @Test
+    fun `asymmetric calibration disables phantom register shift when only one contour has speaker bounds`() {
+        val userFrames = linearSweepFrames(175f, 112f, 20)
+        val nativeFrames = linearSweepFrames(115f, 87f, 16)
+
+        val userSpeakerCalibrated = PitchContourAnalyzer.normalize(userFrames, speakerMinHz = 107f, speakerMaxHz = 229f)
+        val nativeSingleClip = PitchContourAnalyzer.normalize(nativeFrames)
+        val comparison = requireNotNull(PitchContourAnalyzer.compare(userSpeakerCalibrated, nativeSingleClip))
+
+        assertEquals(0f, comparison.registerShift, 0.001f)
+    }
+
+    @Test
     fun `estimateSpeakerBoundsHz extracts P5-P95 across multi-turn frames`() {
         val frames = linearSweepFrames(110f, 190f, 30)
         val bounds = PitchContourAnalyzer.estimateSpeakerBoundsHz(frames)

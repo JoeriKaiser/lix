@@ -194,10 +194,11 @@ class ReplayFixCoordinatorTest {
                 GeminiReferenceTtsClient.selectVoiceForSession(TargetLanguage.MANDARIN, "zh-CN:kafei", sessionCount),
             )
         }
-        val hvptVoices = (5..10).map { s ->
+        val hvptVoices = (5..20).map { s ->
             GeminiReferenceTtsClient.selectVoiceForSession(TargetLanguage.MANDARIN, "zh-CN:kafei", s)
         }.toSet()
         assertTrue("Expected >= 4 distinct HVPT voices, got $hvptVoices", hvptVoices.size >= 4)
+        assertFalse("Monotone Fenrir should be excluded from Mandarin HVPT pool", "Fenrir" in hvptVoices)
 
         val tempDir = Files.createTempDirectory("lix_tts_cache_test").toFile()
         try {

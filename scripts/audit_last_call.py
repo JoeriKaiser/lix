@@ -74,6 +74,16 @@ def main() -> int:
             directives = sum(1 for l in logs.splitlines() if "Injected silent [DIRECTOR]" in l)
             audio_audits = sum(1 for l in logs.splitlines() if "Blind audio audit" in l)
             disconnect_lines = [l for l in logs.splitlines() if "Disconnecting transport" in l]
+            director_lines = [
+                l.split("LixDirector: ", 1)[1]
+                for l in logs.splitlines()
+                if "LixDirector: " in l
+            ]
+            injected_lines = [
+                l.split("Injected silent [DIRECTOR] ", 1)[1]
+                for l in logs.splitlines()
+                if "Injected silent [DIRECTOR] " in l
+            ]
             replay_lines = [l.split("ReplayFix: ", 1)[1] for l in logs.splitlines() if "ReplayFix: " in l]
             print(f"\n=== RUNTIME TELEMETRY (PID {pid}) ===")
             print(f"  Choreographer jank events : {jank}")
@@ -82,6 +92,14 @@ def main() -> int:
             print(f"  Blind audio audits        : {audio_audits}")
             if disconnect_lines:
                 print(f"  Transport stats           : {disconnect_lines[-1].split('Disconnecting transport ')[-1]}")
+            if director_lines:
+                print("\n=== DIRECTOR DECISIONS ===")
+                for line in director_lines[-30:]:
+                    print(f"  {line}")
+            if injected_lines:
+                print("\n=== INJECTED [DIRECTOR] CUES ===")
+                for line in injected_lines[-20:]:
+                    print(f"  {line}")
             if replay_lines:
                 print("\n=== REPLAY & FIX CONTOURS ===")
                 for line in replay_lines:

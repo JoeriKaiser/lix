@@ -46,6 +46,7 @@ Ask for clarification before proceeding when requirements are ambiguous, or when
 
 Tracing a feature from the UI down one read path is not enough. Before proposing a plan or editing code that reads, transforms, or persists state:
 
+- **Zoom out before proposing fixes or making architectural assumptions.** Do not jump straight to symptom patches. Inspect end-to-end timing, cross-plane interactions, and system invariants first, and verify whether the underlying mechanism itself is flawed before recommending a change. Zooming out to find the strongest first-principles solution is the norm for this codebase.
 - **Read both the write path and the read path.** Check how `SqliteSessionRepository` writes and migrates columns, how `VoiceSessionController` feeds `PedagogicalDirector`, and how `MandarinPhoneticsEngine` normalizes text before Tier 1 matching.
 - **Read the canonical document, not just its headings.** `pedagogy-v2-blueprint.md` and `docs/research/` carry empirically verified wire behavior, timing floors, and grading rules that summaries drop.
 - **Reuse existing domain definitions.** Match existing definitions of mastery stages, tapering stages, cold recall, onset latency, and script tiers rather than inventing a second definition in a sibling class.
@@ -86,7 +87,7 @@ Lix splits runtime responsibilities across four planes. Respect these boundaries
 
 Do not break or work around these empirically verified rules without re-testing against live APIs and device telemetry.
 
-- **Silent mid-call steering:** Backstage `[DIRECTOR]` directives go through `VoiceSessionTransport.sendSilentDirectorDirective` using `clientContent` with `turnComplete = false`. This is verified silent on `gemini-4-live` and avoids `toolCall` roundtrips. Never let `[DIRECTOR]` directives be spoken aloud.
+- **Silent mid-call steering (in-phase at `TurnComplete`):** Backstage `[DIRECTOR]` stage notes go through `VoiceSessionTransport.sendSilentDirectorDirective` using `clientContent` with `turnComplete = false`. This is verified silent on `gemini-4-live` and avoids `toolCall` roundtrips. Never let `[DIRECTOR]` notes be spoken aloud. Because `audioStreamEnd` triggers model generation immediately while `VoiceActivity(false)` arrives 100 to 300 ms later, never emit `[DIRECTOR]` directives on `VoiceActivity(false)` or mid-generation (that causes 1-turn phase lag); emit sparse macro stage notes only on `TurnComplete` between turns while idle.
 - **Free-tier safe turn auditing:** Tier 1 runs locally (0 ms, 0 API calls) via `MandarinPhoneticsEngine` normalization. Tier 2 (`GeminiTurnAuditor`, backed by `gemini-flash-lite-latest` with fallback) runs only when an active target turn is ambiguous.
 - **Blind audio audits:** When `GeminiTurnAuditor` audits raw 16 kHz turn PCM, the prompt must stay strictly blind and never include the expected target phrase. Passing the expected phrase causes confirmation hallucination and defeats syllable-drop detection.
 - **Reference TTS (Milestone 3):** Cached native WAV clips use `gemini-3.8-flash-tts` behind a port (avoid `gemini-3.8-flash-lite-tts`, which timed out past 12 s in live probes).

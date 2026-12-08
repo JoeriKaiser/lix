@@ -144,8 +144,18 @@ class TargetTurnMatcher(
             "slower",
             "help me",
             "remind me",
+            "doesn't make sense",
+            "does not make sense",
+            "makes no sense",
+            "i just asked",
+            "i already",
+            "i did",
+            "you already",
             "je ne sais pas",
             "je ne me souviens",
+            "ce n'est pas logique",
+            "je viens de",
+            "j'ai déjà",
             "répète",
         )
     }

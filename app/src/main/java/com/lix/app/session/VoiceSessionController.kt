@@ -753,6 +753,20 @@ class VoiceSessionController(
                 lastTutorTurnCompleteAtMs = now
                 audioPlayback.markTurnComplete()
                 _transcript.value = finalizeAllEntries(_transcript.value)
+                if (!isPlacementMode && transportReady.get()) {
+                    val prevPhrase = _directorHud.value.activeTargetPhrase
+                    val steering = director.onTutorTurnComplete(
+                        tutorTranscript = lastCompletedTutorTranscript,
+                        nowMs = now,
+                    )
+                    _directorHud.value = steering.hud
+                    if (steering.hud.activeTargetPhrase != prevPhrase) {
+                        _whisperHint.value = null
+                    }
+                    steering.silentDirective?.let { directive ->
+                        transport.sendSilentDirectorDirective(directive)
+                    }
+                }
                 if (_callState.value is CallState.Active) {
                     _callState.value = CallState.Active(
                         if (mutedFlag.get() || focusPausedFlag.get()) TurnPhase.MUTED else TurnPhase.LISTENING,
@@ -791,7 +805,7 @@ class VoiceSessionController(
 
         val prevPhrase = _directorHud.value.activeTargetPhrase
         val hasTurnAudio = turnPcm.size >= TurnAudioBuffer.MIN_AUDITABLE_BYTES
-        val outcome = director.onUserTurnFinalized(
+        val outcome = director.observeUserTurn(
             userTranscript = text,
             lastTutorTranscript = lastCompletedTutorTranscript,
             onsetMs = onset,
@@ -822,10 +836,6 @@ class VoiceSessionController(
             )
         }
 
-        outcome.silentDirective?.let { directive ->
-            transport.sendSilentDirectorDirective(directive)
-        }
-
         val pendingAudit = outcome.needsAsyncAudit ?: return
         val apiKey = preferences.getApiKey().trim()
         val lang = activeLanguage
@@ -854,9 +864,6 @@ class VoiceSessionController(
             val targetEntryId = pendingAudit.transcriptEntryId
             if (!healed.isNullOrBlank() && targetEntryId != null) {
                 replaceTranscriptEntryText(targetEntryId, healed)
-            }
-            postOutcome.silentDirective?.let { directive ->
-                transport.sendSilentDirectorDirective(directive)
             }
         }
     }

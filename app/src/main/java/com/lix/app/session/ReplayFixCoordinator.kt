@@ -171,15 +171,16 @@ class ReplayFixCoordinator(
 
                 val nativeFrames = cachedNativeFrames[itemId].orEmpty()
                 val nativeBounds = cachedNativeBoundsByVoice[voiceName]
+                val useSharedSpeakerCalibration = bounds != null && nativeBounds != null
                 val userContour = PitchContourAnalyzer.normalize(
                     frames = effectiveUserFrames,
-                    speakerMinHz = bounds?.first,
-                    speakerMaxHz = bounds?.second,
+                    speakerMinHz = if (useSharedSpeakerCalibration) bounds.first else null,
+                    speakerMaxHz = if (useSharedSpeakerCalibration) bounds.second else null,
                 )
                 val nativeContour = PitchContourAnalyzer.normalize(
                     frames = nativeFrames,
-                    speakerMinHz = nativeBounds?.first,
-                    speakerMaxHz = nativeBounds?.second,
+                    speakerMinHz = if (useSharedSpeakerCalibration) nativeBounds.first else null,
+                    speakerMaxHz = if (useSharedSpeakerCalibration) nativeBounds.second else null,
                 )
                 val comparison = PitchContourAnalyzer.compare(userContour, nativeContour)
                 logContourTelemetry(
@@ -318,16 +319,17 @@ class ReplayFixCoordinator(
             val voiceName = cachedNativeVoiceByItem[itemId]
             val nativeBounds = voiceName?.let { cachedNativeBoundsByVoice[it] }
             val bounds = speakerBoundsHz
+            val useSharedSpeakerCalibration = bounds != null && nativeBounds != null
 
             val userContour = PitchContourAnalyzer.normalize(
                 frames = newUserFrames,
-                speakerMinHz = bounds?.first,
-                speakerMaxHz = bounds?.second,
+                speakerMinHz = if (useSharedSpeakerCalibration) bounds.first else null,
+                speakerMaxHz = if (useSharedSpeakerCalibration) bounds.second else null,
             )
             val nativeContour = PitchContourAnalyzer.normalize(
                 frames = nativeFrames,
-                speakerMinHz = nativeBounds?.first,
-                speakerMaxHz = nativeBounds?.second,
+                speakerMinHz = if (useSharedSpeakerCalibration) nativeBounds.first else null,
+                speakerMaxHz = if (useSharedSpeakerCalibration) nativeBounds.second else null,
             )
             val updatedComparison = PitchContourAnalyzer.compare(userContour, nativeContour)
             logContourTelemetry(
@@ -444,7 +446,8 @@ class ReplayFixCoordinator(
         val message = if (comparison != null) {
             val shapeStr = String.format(Locale.US, "%.2f", comparison.shapeError)
             val regStr = String.format(Locale.US, "%+.2f", comparison.registerShift)
-            "[$phase] item=$itemId voice=$voiceTag match=${comparison.isGoodMatch} shapeErr=$shapeStr regShift=$regStr userVoiced=$userRange nativeVoiced=$nativeRange spanFloor=${userContour.usedSpanFloor}/${nativeContour.usedSpanFloor} diag=\"${comparison.diagnosis}\""
+            val calTag = if (userContour.hasSpeakerBounds && nativeContour.hasSpeakerBounds) "speaker" else "utterance"
+            "[$phase] item=$itemId voice=$voiceTag cal=$calTag match=${comparison.isGoodMatch} shapeErr=$shapeStr regShift=$regStr userVoiced=$userRange nativeVoiced=$nativeRange spanFloor=${userContour.usedSpanFloor}/${nativeContour.usedSpanFloor} diag=\"${comparison.diagnosis}\""
         } else {
             "[$phase] item=$itemId voice=$voiceTag match=unreliable userVoiced=$userRange nativeVoiced=$nativeRange"
         }

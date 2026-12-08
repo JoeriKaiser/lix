@@ -27,7 +27,7 @@ object PitchContourAnalyzer {
 
     /** Minimum ~0.35-octave log-span floor so flat Tone 1 speech stays flat instead of amplifying jitter. */
     private const val MIN_LOG_SPAN = 0.24
-    private const val DTW_BAND = 6
+    private const val DTW_BAND = 10
     private const val SHAPE_MATCH_THRESHOLD = 0.65f
     private const val REGISTER_SHIFT_THRESHOLD = 0.90f
 
@@ -91,6 +91,7 @@ object PitchContourAnalyzer {
             maxHz = refMaxHz,
             voicedFrameCount = cleanVoiced.size,
             usedSpanFloor = usedSpanFloor && !hasSpeakerBounds,
+            hasSpeakerBounds = hasSpeakerBounds,
         )
     }
 
@@ -105,9 +106,13 @@ object PitchContourAnalyzer {
         val userMean = userPts.average().toFloat()
         val nativeMean = nativePts.average().toFloat()
 
-        // Only compare absolute register height when neither contour was artificially centered
-        // at Chao 3.0 via the minimum span floor (e.g. an isolated flat Tone 1 native clip).
-        val registerComparable = !userContour.usedSpanFloor && !nativeContour.usedSpanFloor
+        // Register height is only apples-to-apples when BOTH contours share multi-clip speaker
+        // calibration and neither hit the flat-tone span floor. Comparing a speaker-calibrated
+        // learner against a single-clip self-normalized native creates ~1.0 Chao phantom bias.
+        val registerComparable = userContour.hasSpeakerBounds &&
+            nativeContour.hasSpeakerBounds &&
+            !userContour.usedSpanFloor &&
+            !nativeContour.usedSpanFloor
         val registerShift = if (registerComparable) userMean - nativeMean else 0f
 
         val userCentered = userPts.map { it - userMean }

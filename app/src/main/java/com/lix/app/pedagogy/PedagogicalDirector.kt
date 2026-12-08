@@ -33,13 +33,35 @@ data class PlannedSession(
     val openingKickoff: String,
 )
 
-data class DirectorTurnOutcome(
-    val silentDirective: String? = null,
+/**
+ * Result of deterministically observing and grading a finalized user turn.
+ * Deliberately carries no [silentDirective] field: steering cues must only be emitted in-phase on
+ * [PedagogicalDirector.onTutorTurnComplete] between turns, never mid-generation on VoiceActivity(false).
+ */
+data class UserTurnObservation(
     val needsAsyncAudit: PendingAsyncAudit? = null,
-    val healedUserTranscript: String? = null,
     val evaluatedItem: SkillItem? = null,
     val hadErrorOrRetry: Boolean = false,
     val isContourComparable: Boolean = false,
+    val hud: DirectorHudSnapshot,
+)
+
+/**
+ * Result of applying a blind Tier 2 audio/text audit verdict to FSRS state and transcript healing.
+ */
+data class AsyncAuditObservation(
+    val healedUserTranscript: String? = null,
+    val evaluatedItem: SkillItem? = null,
+    val hadErrorOrRetry: Boolean = false,
+    val hud: DirectorHudSnapshot,
+)
+
+/**
+ * Result of in-phase macro pacing after a tutor turn finishes ([TransportEvent.TurnComplete]).
+ * [silentDirective] is null on most turns; silence is the default unless a real state transition occurred.
+ */
+data class TutorTurnSteeringOutcome(
+    val silentDirective: String? = null,
     val hud: DirectorHudSnapshot,
 )
 
@@ -64,17 +86,21 @@ data class FinishedDirectorReport(
 )
 
 /**
- * Deterministic Kotlin Pedagogical Director FSM governing:
+ * Deterministic Kotlin Pedagogical Director ("Quiet Stage Manager") governing:
  * - Strict progressive item reveal (only item #1 in initial prompt; items #2-#4 withheld until unlocked)
- * - Honest primed-vs-unprimed cold recall verification (tutor-spoiled echoes never count as cold recall)
- * - Peek hint tracking for FSRS-5 grading
- * - Stage 0 comprehensible-input lock and natural in-character tangent handling
+ * - Clean separation between user-turn observation/FSRS grading ([observeUserTurn]) and sparse,
+ *   in-phase macro steering between turns ([onTutorTurnComplete]) so `[DIRECTOR]` cues never suffer
+ *   1-turn wire phase lag or nag across conversational turns
+ * - Honest primed-vs-unprimed cold recall verification without rewinding the live conversation
+ * - Episode focus (episodes stay on their own target cast instead of being hijacked by off-theme reviews)
  * - Prompt-first corrective feedback with 2-retry anxiety circuit breaker
  */
 class PedagogicalDirector(
     phonetics: MandarinPhoneticsEngine,
+    private val onTelemetry: (String) -> Unit = {},
 ) {
     private val matcher = TargetTurnMatcher(phonetics)
+
     private data class TrackedItem(
         val skill: SkillItem,
         val isReview: Boolean,
@@ -89,6 +115,24 @@ class PedagogicalDirector(
         var bestOnsetMs: Int = 0,
         var coldRecallPassedInCall: Boolean = false,
         var attemptedInCall: Boolean = false,
+        var nudgesSinceLastPractice: Int = 0,
+        var lastNudgedAtMs: Long = 0L,
+    )
+
+    private enum class PendingFeedbackReason {
+        L1_SLIP,
+        OMISSION,
+        CIRCUIT_BREAKER,
+    }
+
+    private data class PendingFeedback(
+        val itemId: String,
+        val targetScript: String,
+        val sandhiPhonetic: String,
+        val gloss: String,
+        val reason: PendingFeedbackReason,
+        val detail: String,
+        val audioConfirmed: Boolean,
     )
 
     private var activeLanguage: TargetLanguage = TargetLanguage.MANDARIN
@@ -104,6 +148,7 @@ class PedagogicalDirector(
     private var allKnownItems: List<SkillItem> = emptyList()
     private var activeItemId: String? = null
 
+    private var sessionPlannedAtMs: Long = 0L
     private var lastNewIntroAtMs: Long = 0L
     private var introTurns: Int = 0
     private var retrievalTurns: Int = 0
@@ -114,6 +159,11 @@ class PedagogicalDirector(
     private var userSpeechMs: Long = 0L
     private var tutorSpeechMs: Long = 0L
     private val onsetSamplesMs = mutableListOf<Int>()
+
+    private var pendingSteeringAfterUserTurn: Boolean = false
+    private var lastUserTurnWasMetaOrPushback: Boolean = false
+    private var turnsSinceLastSteer: Int = 2
+    private var pendingFeedback: PendingFeedback? = null
 
     fun planSession(
         language: TargetLanguage,
@@ -126,6 +176,7 @@ class PedagogicalDirector(
         episode: EpisodeDefinition? = null,
     ): PlannedSession {
         resetCounters()
+        sessionPlannedAtMs = nowMs
         activeLanguage = language
         activeBridge = bridgeLanguage
         allKnownItems = allItems
@@ -145,27 +196,12 @@ class PedagogicalDirector(
         val itemsById = allItems.associateBy { it.id }
         val episodeTargetSkills = episode?.targetItemIds?.mapNotNull { itemsById[it] }.orEmpty()
 
-        val dueReviews = nonNewItems
-            .filter { it.dueAtMs in 1L..nowMs && episodeTargetSkills.none { ep -> ep.id == it.id } }
-            .sortedBy { it.stabilityDays }
-            .take(if (fluencyDue) 6 else 2)
-
-        val fallbackFluencyReviews = if (fluencyDue && dueReviews.size < 4) {
-            nonNewItems.filterNot { item -> dueReviews.any { it.id == item.id } }
-                .sortedBy { it.lastReviewMs }
-                .take(6 - dueReviews.size)
-        } else {
-            emptyList()
-        }
-
-        val episodeReviewTargets = episodeTargetSkills.filter { it.masteryStage != MasteryStage.NEW }
-        val selectedReviews = (episodeReviewTargets + dueReviews + fallbackFluencyReviews).distinctBy { it.id }
-
         val languageThemes = StarterCurriculum.THEMES.filter { it.languageCode == language.code }
         val chosenTheme = if (episode != null) {
             null
-        } else if (fluencyDue && selectedReviews.isNotEmpty()) {
-            val dominantThemeId = selectedReviews
+        } else if (fluencyDue && nonNewItems.isNotEmpty()) {
+            val dueForTheme = nonNewItems.filter { it.dueAtMs in 1L..nowMs }.ifEmpty { nonNewItems }
+            val dominantThemeId = dueForTheme
                 .groupingBy { it.themeId }
                 .eachCount()
                 .maxByOrNull { it.value }
@@ -175,6 +211,29 @@ class PedagogicalDirector(
             languageThemes.firstOrNull { theme ->
                 allItems.any { it.themeId == theme.id && it.masteryStage == MasteryStage.NEW }
             } ?: languageThemes.firstOrNull()
+        }
+
+        // Episode calls stay focused on their own target cast so unrelated overdue reviews
+        // (e.g. "I am very tired" inside "Night Market Bill") never hijack the scene or starve new unlocks.
+        val selectedReviews = if (episode != null) {
+            episodeTargetSkills.filter { it.masteryStage != MasteryStage.NEW }.distinctBy { it.id }
+        } else {
+            val dueAll = nonNewItems
+                .filter { it.dueAtMs in 1L..nowMs }
+                .sortedWith(
+                    compareBy<SkillItem> { if (chosenTheme != null && it.themeId == chosenTheme.id) 0 else 1 }
+                        .thenBy { it.stabilityDays },
+                )
+                .take(if (fluencyDue) 6 else 2)
+
+            val fallbackFluencyReviews = if (fluencyDue && dueAll.size < 4) {
+                nonNewItems.filterNot { item -> dueAll.any { it.id == item.id } }
+                    .sortedBy { it.lastReviewMs }
+                    .take(6 - dueAll.size)
+            } else {
+                emptyList()
+            }
+            (dueAll + fallbackFluencyReviews).distinctBy { it.id }
         }
 
         themeTitle = episode?.title ?: chosenTheme?.title ?: "${language.displayName} Immersion"
@@ -217,7 +276,7 @@ class PedagogicalDirector(
         }
 
         // Prime ONLY the very first item; all remaining new items stay strictly withheld from the
-        // Voice Actor until [DIRECTOR] unlocks them after the spacing floor and R1 recall.
+        // Voice Actor until [DIRECTOR] unlocks them in-phase at TurnComplete.
         val firstTarget = trackedItems.firstOrNull()
         val initialNewRevealed = mutableListOf<SkillItem>()
         if (firstTarget != null) {
@@ -230,6 +289,9 @@ class PedagogicalDirector(
                 introTurns = 1
                 initialNewRevealed.add(firstTarget.skill)
             } else {
+                // Opening kickoff already elicits the first review target; avoid double-nudging it immediately.
+                firstTarget.nudgesSinceLastPractice = 1
+                firstTarget.lastNudgedAtMs = nowMs
                 retrievalTurns = 1
             }
         }
@@ -255,6 +317,11 @@ class PedagogicalDirector(
             isReview = firstTarget?.isReview == true,
             settingSummary = settingSummary,
             isFluency = fluencyDue,
+            npcName = episode?.npcName,
+        )
+
+        onTelemetry(
+            "[plan] episode=${episode?.id ?: "free"} fluency=$fluencyDue reviews=${selectedReviews.map { it.id }} new=${selectedNew.map { it.id }}",
         )
 
         return PlannedSession(
@@ -343,29 +410,39 @@ class PedagogicalDirector(
         )
     }
 
-    fun onUserTurnFinalized(
+    /**
+     * Phase 1 (Observation & FSRS Grading): called on finalized user speech.
+     * Credits all matching unlocked items in the utterance, logs onset latency, updates FSRS state,
+     * and queues optional Tier 2 blind audio audits or deferred corrective feedback.
+     * Never emits a `[DIRECTOR]` directive directly; steering happens in-phase on [onTutorTurnComplete].
+     */
+    fun observeUserTurn(
         userTranscript: String,
         lastTutorTranscript: String = "",
         onsetMs: Int,
         nowMs: Long,
         hasTurnAudio: Boolean = false,
         userTranscriptEntryId: Long? = null,
-    ): DirectorTurnOutcome {
+    ): UserTurnObservation {
         if (onsetMs > 0) onsetSamplesMs.add(onsetMs)
         trackedItems.forEach { it.turnsSinceLastPractice += 1 }
+        pendingSteeringAfterUserTurn = true
+        lastUserTurnWasMetaOrPushback = false
+        pendingFeedback = null
 
         val active = trackedItems.firstOrNull { it.skill.id == activeItemId }
-            ?: return DirectorTurnOutcome(hud = currentHud())
+            ?: return UserTurnObservation(hud = currentHud())
 
         val cleanedTranscript = userTranscript.trim()
         if (cleanedTranscript.isEmpty()) {
-            return DirectorTurnOutcome(hud = currentHud())
+            return UserTurnObservation(hud = currentHud())
         }
 
-        // 0. Never grade bridge-language meta/help questions ("What words...", "I don't remember")
-        // as pronunciation failures or waste an audio audit on them.
+        // 0. Never grade bridge-language meta/help questions or pushback as failures or nudge on top of them.
         if (matcher.isMetaOrHelpTurn(cleanedTranscript, activeLanguage)) {
-            return DirectorTurnOutcome(hud = currentHud())
+            lastUserTurnWasMetaOrPushback = true
+            onTelemetry("[observe] meta_or_pushback active=${active.skill.id}")
+            return UserTurnObservation(hud = currentHud())
         }
 
         // 1. Check for L1 slip on ANY already-introduced or known item (including code-switched turns).
@@ -382,25 +459,43 @@ class PedagogicalDirector(
                 it.hadL1Slip = true
                 it.requiredPrompt = true
             }
-            val directive = "Next beat: learner used ${activeBridge.displayName} for '${slippedItem.glossFor(activeBridge)}' (${slippedItem.targetScript} / ${slippedItem.sandhiPhonetic}). If you have not already elicited it, invite them playfully to say it in ${activeLanguage.displayName} without saying the answer first, and end with a clear question."
-            return DirectorTurnOutcome(
-                silentDirective = directive,
+            pendingFeedback = PendingFeedback(
+                itemId = slippedItem.id,
+                targetScript = slippedItem.targetScript,
+                sandhiPhonetic = slippedItem.sandhiPhonetic,
+                gloss = slippedItem.glossFor(activeBridge),
+                reason = PendingFeedbackReason.L1_SLIP,
+                detail = slippedItem.glossFor(activeBridge),
+                audioConfirmed = false,
+            )
+            onTelemetry("[observe] l1_slip item=${slippedItem.id} active=${active.skill.id}")
+            return UserTurnObservation(
                 evaluatedItem = slippedItem,
                 hadErrorOrRetry = true,
+                isContourComparable = false,
                 hud = currentHud(),
             )
         }
 
-        // 2. Deterministic Tier 1 match against active target
+        // 2. Deterministic Tier 1 match against active target (plus multi-item credit if learner combined phrases).
         val matchResult = matcher.evaluateTargetMatch(cleanedTranscript, active.skill, activeLanguage)
         val wasPrimedByTutor = lastTutorTranscript.isNotBlank() &&
             matcher.matchesTarget(lastTutorTranscript, active.skill, activeLanguage)
 
         return when (matchResult) {
             Tier1Match.Exact -> {
-                val directive = advanceAfterSuccess(active, wasPrimedByTutor, onsetMs, nowMs)
-                DirectorTurnOutcome(
-                    silentDirective = directive,
+                recordSuccess(active, wasPrimedByTutor, onsetMs, nowMs)
+                // Also credit any other unlocked items spoken cleanly in the same utterance (e.g. "多少钱, 一杯茶?").
+                trackedItems
+                    .filter { it.skill.id != active.skill.id && it.stage != InCallItemStage.PENDING }
+                    .forEach { other ->
+                        if (matcher.evaluateTargetMatch(cleanedTranscript, other.skill, activeLanguage) == Tier1Match.Exact) {
+                            val primedOther = lastTutorTranscript.isNotBlank() &&
+                                matcher.matchesTarget(lastTutorTranscript, other.skill, activeLanguage)
+                            recordSuccess(other, primedOther, onsetMs, nowMs)
+                        }
+                    }
+                UserTurnObservation(
                     evaluatedItem = active.skill,
                     hadErrorOrRetry = false,
                     isContourComparable = matcher.isIsolatedPhraseMatch(cleanedTranscript, active.skill, activeLanguage),
@@ -410,10 +505,9 @@ class PedagogicalDirector(
 
             is Tier1Match.PartialOmission -> {
                 if (hasTurnAudio && asyncAuditsUsed < MAX_TIER2_AUDITS_PER_SESSION) {
-                    // Queue blind raw-audio verification for FSRS accuracy and green bubble healing.
-                    // Do not inject a reactive scold after ACTIVITY_END (it would land 1 turn late).
                     asyncAuditsUsed += 1
-                    DirectorTurnOutcome(
+                    onTelemetry("[observe] partial_queue_audit item=${active.skill.id} missing=${matchResult.missingPart}")
+                    UserTurnObservation(
                         needsAsyncAudit = PendingAsyncAudit(
                             itemId = active.skill.id,
                             expectedPhrase = active.skill.targetScript,
@@ -431,14 +525,13 @@ class PedagogicalDirector(
                     )
                 } else {
                     auditorCatches += 1
-                    val directive = handleTargetFailure(
+                    recordFailure(
                         item = active,
                         missingElement = matchResult.missingPart,
                         nowMs = nowMs,
                         audioConfirmed = false,
                     )
-                    DirectorTurnOutcome(
-                        silentDirective = directive,
+                    UserTurnObservation(
                         evaluatedItem = active.skill,
                         hadErrorOrRetry = true,
                         isContourComparable = matcher.isIsolatedPhraseMatch(cleanedTranscript, active.skill, activeLanguage),
@@ -448,60 +541,59 @@ class PedagogicalDirector(
             }
 
             Tier1Match.Ambiguous -> {
-                // If the learner validly produced ANY other unlocked/review phrase (e.g. answering
-                // the tutor's question with 我要热的咖啡 while activeItemId pointed at 你还好吗), credit it
-                // cleanly instead of scolding them. Only treat an isolated single-phrase substitution
-                // as a wrong-phrase confusion when the tutor explicitly elicited active.skill.
-                val otherMatched = trackedItems.firstOrNull {
+                val otherMatches = trackedItems.filter {
                     it.skill.id != active.skill.id &&
                         it.stage != InCallItemStage.PENDING &&
                         matcher.matchesTarget(cleanedTranscript, it.skill, activeLanguage)
                 }
-                if (otherMatched != null) {
-                    val activeGloss = active.skill.glossFor(activeBridge)
-                    val otherGloss = otherMatched.skill.glossFor(activeBridge)
-                    val isIsolatedOther = matcher.isIsolatedPhraseMatch(cleanedTranscript, otherMatched.skill, activeLanguage)
-                    val tutorMentionedOther = lastTutorTranscript.contains(otherGloss, ignoreCase = true) ||
-                        lastTutorTranscript.contains(otherMatched.skill.targetScript, ignoreCase = true)
-                    val tutorExplicitlyElicitedActive = isIsolatedOther &&
-                        active.stage != InCallItemStage.T0_MOTOR_ECHO &&
-                        activeGloss.length >= 4 &&
-                        lastTutorTranscript.contains(activeGloss, ignoreCase = true) &&
-                        !tutorMentionedOther
+                if (otherMatches.isNotEmpty()) {
+                    if (otherMatches.size == 1) {
+                        val otherMatched = otherMatches.first()
+                        val activeGloss = active.skill.glossFor(activeBridge)
+                        val otherGloss = otherMatched.skill.glossFor(activeBridge)
+                        val isIsolatedOther = matcher.isIsolatedPhraseMatch(cleanedTranscript, otherMatched.skill, activeLanguage)
+                        val tutorMentionedOther = lastTutorTranscript.contains(otherGloss, ignoreCase = true) ||
+                            lastTutorTranscript.contains(otherMatched.skill.targetScript, ignoreCase = true)
+                        val tutorExplicitlyElicitedActive = isIsolatedOther &&
+                            active.stage != InCallItemStage.T0_MOTOR_ECHO &&
+                            activeGloss.length >= 4 &&
+                            lastTutorTranscript.contains(activeGloss, ignoreCase = true) &&
+                            !tutorMentionedOther
 
-                    if (tutorExplicitlyElicitedActive) {
-                        auditorCatches += 1
-                        val directive = handleTargetFailure(
-                            item = active,
-                            missingElement = "said ${otherMatched.skill.targetScript} ($otherGloss) instead of ${active.skill.targetScript} ($activeGloss)",
-                            nowMs = nowMs,
-                            audioConfirmed = false,
-                        )
-                        DirectorTurnOutcome(
-                            silentDirective = directive,
-                            evaluatedItem = active.skill,
-                            hadErrorOrRetry = true,
-                            isContourComparable = false,
-                            hud = currentHud(),
-                        )
-                    } else {
-                        val primedOther = lastTutorTranscript.isNotBlank() &&
-                            matcher.matchesTarget(lastTutorTranscript, otherMatched.skill, activeLanguage)
-                        val directive = advanceAfterSuccess(otherMatched, primedOther, onsetMs, nowMs)
-                        DirectorTurnOutcome(
-                            silentDirective = directive,
-                            evaluatedItem = otherMatched.skill,
-                            hadErrorOrRetry = false,
-                            isContourComparable = isIsolatedOther,
-                            hud = currentHud(),
-                        )
+                        if (tutorExplicitlyElicitedActive) {
+                            auditorCatches += 1
+                            recordFailure(
+                                item = active,
+                                missingElement = "said ${otherMatched.skill.targetScript} ($otherGloss) instead of ${active.skill.targetScript} ($activeGloss)",
+                                nowMs = nowMs,
+                                audioConfirmed = false,
+                            )
+                            return UserTurnObservation(
+                                evaluatedItem = active.skill,
+                                hadErrorOrRetry = true,
+                                isContourComparable = false,
+                                hud = currentHud(),
+                            )
+                        }
                     }
+
+                    otherMatches.forEach { matched ->
+                        val primedOther = lastTutorTranscript.isNotBlank() &&
+                            matcher.matchesTarget(lastTutorTranscript, matched.skill, activeLanguage)
+                        recordSuccess(matched, primedOther, onsetMs, nowMs)
+                    }
+                    val primary = otherMatches.first()
+                    val isSingleIsolated = otherMatches.size == 1 &&
+                        matcher.isIsolatedPhraseMatch(cleanedTranscript, primary.skill, activeLanguage)
+                    UserTurnObservation(
+                        evaluatedItem = primary.skill,
+                        hadErrorOrRetry = false,
+                        isContourComparable = isSingleIsolated,
+                        hud = currentHud(),
+                    )
                 } else {
-                    // Valid creative or conversational turn: advance forward pacing without scolding
-                    // and do not label unrelated banter as a recording of active.skill.
-                    val directive = selectNextPacingDirective(nowMs)
-                    DirectorTurnOutcome(
-                        silentDirective = directive,
+                    onTelemetry("[observe] conversational active=${active.skill.id}")
+                    UserTurnObservation(
                         evaluatedItem = null,
                         hadErrorOrRetry = false,
                         hud = currentHud(),
@@ -515,9 +607,9 @@ class PedagogicalDirector(
         pending: PendingAsyncAudit,
         verdict: TurnAuditVerdict,
         nowMs: Long,
-    ): DirectorTurnOutcome {
+    ): AsyncAuditObservation {
         val item = trackedItems.firstOrNull { it.skill.id == pending.itemId }
-            ?: return DirectorTurnOutcome(hud = currentHud())
+            ?: return AsyncAuditObservation(hud = currentHud())
 
         val wasPrimedByTutor = pending.lastTutorTranscript.isNotBlank() &&
             matcher.matchesTarget(pending.lastTutorTranscript, item.skill, activeLanguage)
@@ -525,28 +617,29 @@ class PedagogicalDirector(
         if (verdict.fromAudio) {
             val heard = verdict.heardTranscript.trim()
             if (heard.isEmpty()) {
-                return DirectorTurnOutcome(hud = currentHud())
+                return AsyncAuditObservation(hud = currentHud())
             }
             return when (val audioMatch = matcher.evaluateTargetMatch(heard, item.skill, activeLanguage)) {
                 Tier1Match.Exact -> {
-                    val directive = advanceAfterSuccess(item, wasPrimedByTutor, pending.onsetMs, nowMs)
-                    DirectorTurnOutcome(
-                        silentDirective = directive,
+                    recordSuccess(item, wasPrimedByTutor, pending.onsetMs, nowMs)
+                    onTelemetry("[audit] healed item=${item.skill.id}")
+                    AsyncAuditObservation(
                         healedUserTranscript = heard,
+                        evaluatedItem = item.skill,
+                        hadErrorOrRetry = false,
                         hud = currentHud(),
                     )
                 }
 
                 is Tier1Match.PartialOmission -> {
                     auditorCatches += 1
-                    val directive = handleTargetFailure(
+                    recordFailure(
                         item = item,
                         missingElement = audioMatch.missingPart,
                         nowMs = nowMs,
                         audioConfirmed = true,
                     )
-                    DirectorTurnOutcome(
-                        silentDirective = directive,
+                    AsyncAuditObservation(
                         evaluatedItem = item.skill,
                         hadErrorOrRetry = true,
                         hud = currentHud(),
@@ -555,14 +648,13 @@ class PedagogicalDirector(
 
                 Tier1Match.Ambiguous -> {
                     auditorCatches += 1
-                    val directive = handleTargetFailure(
+                    recordFailure(
                         item = item,
                         missingElement = pending.fallbackMissingElement.ifBlank { verdict.missingElement },
                         nowMs = nowMs,
                         audioConfirmed = true,
                     )
-                    DirectorTurnOutcome(
-                        silentDirective = directive,
+                    AsyncAuditObservation(
                         evaluatedItem = item.skill,
                         hadErrorOrRetry = true,
                         hud = currentHud(),
@@ -571,23 +663,147 @@ class PedagogicalDirector(
             }
         }
 
-        val directive = if (verdict.passed) {
-            advanceAfterSuccess(item, wasPrimedByTutor, pending.onsetMs, nowMs)
+        if (verdict.passed) {
+            recordSuccess(item, wasPrimedByTutor, pending.onsetMs, nowMs)
         } else {
             auditorCatches += 1
-            handleTargetFailure(
+            recordFailure(
                 item = item,
                 missingElement = verdict.missingElement.ifBlank { verdict.correctionHint },
                 nowMs = nowMs,
                 audioConfirmed = false,
             )
         }
-        return DirectorTurnOutcome(
-            silentDirective = directive,
+        return AsyncAuditObservation(
             evaluatedItem = item.skill,
             hadErrorOrRetry = !verdict.passed,
             hud = currentHud(),
         )
+    }
+
+    /**
+     * Phase 2 (In-Phase Macro Steering): called on [TransportEvent.TurnComplete] after the tutor
+     * finishes speaking and while the WebSocket is idle before the learner's next turn completes.
+     *
+     * Silence (`null`) is the default. Emits a soft, scene-subordinate stage note only on genuine
+     * state transitions: unaddressed corrective feedback, circuit-breaker rotation, episode friction
+     * twist, next withheld new-item unlock, or a single capped callback for a genuinely quiet item.
+     */
+    fun onTutorTurnComplete(
+        tutorTranscript: String,
+        nowMs: Long,
+    ): TutorTurnSteeringOutcome {
+        turnsSinceLastSteer += 1
+
+        if (!pendingSteeringAfterUserTurn) {
+            onTelemetry("[steer] skip reason=no_user_turn")
+            return TutorTurnSteeringOutcome(silentDirective = null, hud = currentHud())
+        }
+        pendingSteeringAfterUserTurn = false
+
+        if (lastUserTurnWasMetaOrPushback) {
+            onTelemetry("[steer] skip reason=meta_or_pushback")
+            return TutorTurnSteeringOutcome(silentDirective = null, hud = currentHud())
+        }
+
+        val stage0Guard = if (taperingStage == TaperingStage.STAGE_0_ZERO_BASE) {
+            " Keep narration and questions in ${activeBridge.displayName}, using only practiced ${activeLanguage.displayName} words."
+        } else {
+            ""
+        }
+
+        // Priority 1: Circuit breaker or unaddressed corrective feedback.
+        val feedback = pendingFeedback
+        pendingFeedback = null
+        if (feedback != null) {
+            if (feedback.reason == PendingFeedbackReason.CIRCUIT_BREAKER) {
+                val nextPrompt = rotateAfterCircuitBreaker(feedback.itemId, nowMs, stage0Guard)
+                turnsSinceLastSteer = 0
+                onTelemetry("[steer] emit kind=circuit_breaker from=${feedback.itemId} to=$activeItemId")
+                return TutorTurnSteeringOutcome(
+                    silentDirective = "Anxiety circuit breaker: learner struggled twice on ${feedback.targetScript} (${feedback.sandhiPhonetic}). Do NOT drill it again right now; respond naturally and move forward. $nextPrompt",
+                    hud = currentHud(),
+                )
+            }
+
+            val tutorAlreadyAddressed = tutorTranscript.isNotBlank() && (
+                tutorTranscript.contains(feedback.targetScript, ignoreCase = true) ||
+                    (feedback.gloss.length >= 4 && tutorTranscript.contains(feedback.gloss, ignoreCase = true))
+                )
+            if (tutorAlreadyAddressed) {
+                onTelemetry("[steer] skip reason=tutor_addressed_${feedback.reason.name.lowercase()} item=${feedback.itemId}")
+                return TutorTurnSteeringOutcome(silentDirective = null, hud = currentHud())
+            }
+
+            turnsSinceLastSteer = 0
+            val directive = when (feedback.reason) {
+                PendingFeedbackReason.L1_SLIP ->
+                    "Stage note (L1 slip): respond naturally to the learner first. When it fits in the next beat, playfully invite them to say '${feedback.gloss}' (${feedback.targetScript} / ${feedback.sandhiPhonetic}) in ${activeLanguage.displayName} without saying the answer first.$stage0Guard"
+
+                PendingFeedbackReason.OMISSION -> {
+                    val detail = if (feedback.detail.isNotBlank()) "missing/off part: '${feedback.detail}'" else "incomplete phrase"
+                    if (feedback.audioConfirmed) {
+                        "Stage note (missed sound): respond naturally first. When it fits in the next beat, give one brief friendly cue in ${activeBridge.displayName} for ${feedback.targetScript} (${feedback.sandhiPhonetic}; $detail) and invite one relaxed retry.$stage0Guard"
+                    } else {
+                        "Stage note (ASR check): trust the RAW AUDIO you heard first; if the learner genuinely dropped part of ${feedback.targetScript} (${feedback.sandhiPhonetic}; $detail), invite one relaxed retry in ${activeBridge.displayName} when natural.$stage0Guard"
+                    }
+                }
+
+                PendingFeedbackReason.CIRCUIT_BREAKER -> null
+            }
+            onTelemetry("[steer] emit kind=${feedback.reason.name.lowercase()} item=${feedback.itemId}")
+            return TutorTurnSteeringOutcome(silentDirective = directive, hud = currentHud())
+        }
+
+        // Priority 2: Episode friction twist (fires once, only after target items are unlocked).
+        val frictionCue = maybeTriggerEpisodeFriction()
+        if (frictionCue != null) {
+            turnsSinceLastSteer = 0
+            onTelemetry("[steer] emit kind=friction episode=${activeEpisode?.id}")
+            return TutorTurnSteeringOutcome(
+                silentDirective = "Stage note (scene twist): Respond naturally to what the learner just said first, then weave in this natural twist: $frictionCue$stage0Guard",
+                hud = currentHud(),
+            )
+        }
+
+        // Priority 3: Unlock NEXT withheld new item once spacing floor elapses (never starved by review loops).
+        val hasItemAwaitingInitialEcho = trackedItems.any { it.stage == InCallItemStage.T0_MOTOR_ECHO }
+        val nextNew = trackedItems.firstOrNull { !it.isReview && it.stage == InCallItemStage.PENDING }
+        if (nextNew != null && !hasItemAwaitingInitialEcho && canUnlockNextNew(nowMs)) {
+            activeItemId = nextNew.skill.id
+            nextNew.stage = InCallItemStage.T0_MOTOR_ECHO
+            nextNew.introducedAtMs = nowMs
+            nextNew.lastPracticedAtMs = nowMs
+            nextNew.turnsSinceLastPractice = 0
+            nextNew.nudgesSinceLastPractice = 0
+            lastNewIntroAtMs = nowMs
+            introTurns += 1
+            turnsSinceLastSteer = 0
+            onTelemetry("[steer] emit kind=unlock item=${nextNew.skill.id} intro=$introTurns")
+            return TutorTurnSteeringOutcome(
+                silentDirective = "Stage note (new phrase): Respond naturally to the learner first; never repeat an already-answered question. When it fits the conversation, introduce ONLY '${nextNew.skill.targetScript}' (${nextNew.skill.sandhiPhonetic} = ${nextNew.skill.glossFor(activeBridge)}) naturally in character, pronounce it clearly once, and let the learner try it.$stage0Guard",
+                hud = currentHud(),
+            )
+        }
+
+        // Priority 4: Sparse, single-shot cold-recall callback for a genuinely quiet item (never spammed).
+        if (turnsSinceLastSteer >= MIN_TURNS_BETWEEN_CALLBACKS) {
+            val quietCandidate = selectQuietCallbackCandidate(tutorTranscript, nowMs)
+            if (quietCandidate != null) {
+                activeItemId = quietCandidate.skill.id
+                quietCandidate.nudgesSinceLastPractice += 1
+                quietCandidate.lastNudgedAtMs = nowMs
+                turnsSinceLastSteer = 0
+                onTelemetry("[steer] emit kind=callback item=${quietCandidate.skill.id} stage=${quietCandidate.stage}")
+                return TutorTurnSteeringOutcome(
+                    silentDirective = "Stage note (natural recall): Respond naturally to the learner first; never repeat a question they already answered. When it fits the conversation, create a natural moment for them to say '${quietCandidate.skill.glossFor(activeBridge)}' from memory without saying '${quietCandidate.skill.targetScript}' first.$stage0Guard",
+                    hud = currentHud(),
+                )
+            }
+        }
+
+        onTelemetry("[steer] skip reason=none_due")
+        return TutorTurnSteeringOutcome(silentDirective = null, hud = currentHud())
     }
 
     fun finishSession(sessionId: Long, nowMs: Long): FinishedDirectorReport {
@@ -660,17 +876,18 @@ class PedagogicalDirector(
         )
     }
 
-    private fun advanceAfterSuccess(
+    private fun recordSuccess(
         item: TrackedItem,
         wasPrimedByTutor: Boolean,
         onsetMs: Int,
         nowMs: Long,
-    ): String {
+    ) {
         item.attemptedInCall = true
         if (item.retriesOnCurrentAttempt > 0) {
             repairedErrors += 1
         }
         item.retriesOnCurrentAttempt = 0
+        item.nudgesSinceLastPractice = 0
         item.lastPracticedAtMs = nowMs
         item.turnsSinceLastPractice = 0
         if (onsetMs > 0 && (item.bestOnsetMs == 0 || onsetMs < item.bestOnsetMs)) {
@@ -688,30 +905,141 @@ class PedagogicalDirector(
             InCallItemStage.R3_COLD_EXIT,
             -> {
                 if (wasPrimedByTutor) {
-                    // Tutor spoiled the retrieval by saying the target words in the previous turn.
-                    // Do not inflate coldRecallsPassed; steer the tutor to elicit cold next time.
-                    return "Note: you spoke '${item.skill.targetScript}' in your previous prompt, so that counted as an echo, not a cold recall. On your next turn, keep '${item.skill.targetScript}' unspoken and elicit '${item.skill.glossFor(activeBridge)}' purely from meaning in ${activeBridge.displayName}."
-                }
-                retrievalTurns += 1
-                coldRecallsPassed += 1
-                item.coldRecallPassedInCall = true
-                item.stage = when (item.stage) {
-                    InCallItemStage.R1_DELAYED -> InCallItemStage.R2_RECOMBINED
-                    InCallItemStage.R2_RECOMBINED -> InCallItemStage.R3_COLD_EXIT
-                    else -> InCallItemStage.CLEARED
+                    // Honest FSRS grading without scolding or rewinding the conversation:
+                    // deny cold-recall credit and mark hint-assisted; resetting lastPracticedAtMs above
+                    // naturally defers the next unprimed recall opportunity.
+                    item.requiredPrompt = true
+                } else {
+                    retrievalTurns += 1
+                    coldRecallsPassed += 1
+                    item.coldRecallPassedInCall = true
+                    item.stage = when (item.stage) {
+                        InCallItemStage.R1_DELAYED -> InCallItemStage.R2_RECOMBINED
+                        InCallItemStage.R2_RECOMBINED -> InCallItemStage.R3_COLD_EXIT
+                        else -> InCallItemStage.CLEARED
+                    }
                 }
             }
 
             else -> Unit
         }
+        onTelemetry(
+            "[observe] match item=${item.skill.id} primed=$wasPrimedByTutor stage=${item.stage} cold=$coldRecallsPassed",
+        )
+    }
 
-        val frictionCue = maybeTriggerEpisodeFriction()
-        val nextDirective = selectNextPacingDirective(nowMs)
-        return if (frictionCue != null) {
-            "Scene twist: $frictionCue Then continue: $nextDirective"
+    private fun recordFailure(
+        item: TrackedItem,
+        missingElement: String,
+        nowMs: Long,
+        audioConfirmed: Boolean,
+    ) {
+        item.attemptedInCall = true
+        item.retriesOnCurrentAttempt += 1
+        item.hadFailure = true
+        item.requiredPrompt = true
+
+        if (item.retriesOnCurrentAttempt >= MAX_RETRIES_BEFORE_RECAST) {
+            item.retriesOnCurrentAttempt = 0
+            item.lastPracticedAtMs = nowMs
+            item.turnsSinceLastPractice = 0
+            if (item.stage == InCallItemStage.T0_MOTOR_ECHO) {
+                item.stage = InCallItemStage.R1_DELAYED
+            }
+            pendingFeedback = PendingFeedback(
+                itemId = item.skill.id,
+                targetScript = item.skill.targetScript,
+                sandhiPhonetic = item.skill.sandhiPhonetic,
+                gloss = item.skill.glossFor(activeBridge),
+                reason = PendingFeedbackReason.CIRCUIT_BREAKER,
+                detail = missingElement,
+                audioConfirmed = audioConfirmed,
+            )
+            onTelemetry("[observe] circuit_breaker item=${item.skill.id}")
         } else {
-            nextDirective
+            pendingFeedback = PendingFeedback(
+                itemId = item.skill.id,
+                targetScript = item.skill.targetScript,
+                sandhiPhonetic = item.skill.sandhiPhonetic,
+                gloss = item.skill.glossFor(activeBridge),
+                reason = PendingFeedbackReason.OMISSION,
+                detail = missingElement,
+                audioConfirmed = audioConfirmed,
+            )
+            onTelemetry("[observe] failure item=${item.skill.id} missing=$missingElement audio=$audioConfirmed")
         }
+    }
+
+    private fun rotateAfterCircuitBreaker(
+        excludedItemId: String,
+        nowMs: Long,
+        stage0Guard: String,
+    ): String {
+        val nextNew = trackedItems.firstOrNull {
+            it.skill.id != excludedItemId && !it.isReview && it.stage == InCallItemStage.PENDING
+        }
+        if (nextNew != null) {
+            activeItemId = nextNew.skill.id
+            nextNew.stage = InCallItemStage.T0_MOTOR_ECHO
+            nextNew.introducedAtMs = nowMs
+            nextNew.lastPracticedAtMs = nowMs
+            nextNew.turnsSinceLastPractice = 0
+            lastNewIntroAtMs = nowMs
+            introTurns += 1
+            return "When natural, introduce ONLY '${nextNew.skill.targetScript}' (${nextNew.skill.sandhiPhonetic} = ${nextNew.skill.glossFor(activeBridge)}) cleanly once and let the learner try it.$stage0Guard"
+        }
+
+        val other = trackedItems.firstOrNull {
+            it.skill.id != excludedItemId && it.stage != InCallItemStage.PENDING && it.stage != InCallItemStage.CLEARED
+        }
+        if (other != null) {
+            activeItemId = other.skill.id
+            other.nudgesSinceLastPractice += 1
+            other.lastNudgedAtMs = nowMs
+            return "When natural, pivot to '${other.skill.glossFor(activeBridge)}' without saying '${other.skill.targetScript}' first.$stage0Guard"
+        }
+        return "Keep the conversation warm and moving forward without drilling that phrase again.$stage0Guard"
+    }
+
+    private fun canUnlockNextNew(nowMs: Long): Boolean {
+        if (lastNewIntroAtMs == 0L) {
+            val openingReviewPracticed = trackedItems.any { it.isReview && it.attemptedInCall }
+            return openingReviewPracticed || (nowMs - sessionPlannedAtMs) >= FAST_TRACK_INTRO_SPACING_MS
+        }
+        val previousItemClearedR1 = trackedItems.any {
+            !it.isReview && it.coldRecallPassedInCall && it.stage != InCallItemStage.T0_MOTOR_ECHO
+        }
+        val effectiveSpacingMs = if (previousItemClearedR1) FAST_TRACK_INTRO_SPACING_MS else MIN_NEW_INTRO_SPACING_MS
+        return (nowMs - lastNewIntroAtMs) >= effectiveSpacingMs
+    }
+
+    private fun selectQuietCallbackCandidate(
+        tutorTranscript: String,
+        nowMs: Long,
+    ): TrackedItem? {
+        val dueR1 = trackedItems.firstOrNull { item ->
+            item.stage == InCallItemStage.R1_DELAYED &&
+                item.nudgesSinceLastPractice == 0 &&
+                item.turnsSinceLastPractice >= MIN_TURNS_BEFORE_CALLBACK &&
+                (nowMs - item.lastPracticedAtMs) >= R1_MIN_DELAY_MS &&
+                !tutorAlreadyPromptedItem(tutorTranscript, item)
+        }
+        if (dueR1 != null) return dueR1
+
+        return trackedItems.firstOrNull { item ->
+            (item.stage == InCallItemStage.R2_RECOMBINED || item.stage == InCallItemStage.R3_COLD_EXIT) &&
+                item.nudgesSinceLastPractice == 0 &&
+                item.turnsSinceLastPractice >= MIN_TURNS_BEFORE_CALLBACK &&
+                (nowMs - item.lastPracticedAtMs) >= R2_MIN_DELAY_MS &&
+                !tutorAlreadyPromptedItem(tutorTranscript, item)
+        }
+    }
+
+    private fun tutorAlreadyPromptedItem(tutorTranscript: String, item: TrackedItem): Boolean {
+        if (tutorTranscript.isBlank()) return false
+        val gloss = item.skill.glossFor(activeBridge)
+        return (gloss.length >= 4 && tutorTranscript.contains(gloss, ignoreCase = true)) ||
+            tutorTranscript.contains(item.skill.targetScript, ignoreCase = true)
     }
 
     private fun maybeTriggerEpisodeFriction(): String? {
@@ -720,6 +1048,10 @@ class PedagogicalDirector(
         val currentProp = liveProp ?: return null
         if (currentProp.frictionTriggered) return null
         if (coldRecallsPassed < friction.triggerAfterR1Count) return null
+
+        val unlockedCount = trackedItems.count { it.stage != InCallItemStage.PENDING }
+        val minUnlockedForTwist = minOf(2, trackedItems.size)
+        if (unlockedCount < minUnlockedForTwist) return null
 
         val mutation = friction.propMutation
         val mutatedItems = if (mutation != null) {
@@ -745,124 +1077,12 @@ class PedagogicalDirector(
         return friction.verbalCue
     }
 
-    private fun handleTargetFailure(
-        item: TrackedItem,
-        missingElement: String,
-        nowMs: Long,
-        audioConfirmed: Boolean = false,
-    ): String {
-        item.attemptedInCall = true
-        item.retriesOnCurrentAttempt += 1
-        item.hadFailure = true
-        item.requiredPrompt = true
-
-        if (item.retriesOnCurrentAttempt >= MAX_RETRIES_BEFORE_RECAST) {
-            item.retriesOnCurrentAttempt = 0
-            item.lastPracticedAtMs = nowMs
-            item.turnsSinceLastPractice = 0
-            if (item.stage == InCallItemStage.T0_MOTOR_ECHO) {
-                item.stage = InCallItemStage.R1_DELAYED
-            }
-            val nextMove = selectNextPacingDirective(
-                nowMs = nowMs,
-                excludeItemId = item.skill.id,
-                bypassIntroCooldown = true,
-            )
-            return "Anxiety circuit breaker: learner struggled twice on ${item.skill.targetScript} (${item.skill.sandhiPhonetic}). Do NOT drill it again right now. Give a warm, brief recast supplying the phrase once, then move the scene forward: $nextMove"
-        }
-
-        val detail = if (missingElement.isNotBlank()) "missing/off part: '$missingElement'" else "incomplete phrase"
-        return if (audioConfirmed) {
-            "Next beat: audio check showed the learner missed part of ${item.skill.targetScript} (${item.skill.sandhiPhonetic}; $detail). On your next turn, give one brief friendly cue for that missing sound in ${activeBridge.displayName} and invite one relaxed retry."
-        } else {
-            "Next beat: ASR check on ${item.skill.targetScript} (${item.skill.sandhiPhonetic}; $detail). Trust the RAW AUDIO you heard first; if they genuinely dropped it, invite one relaxed retry for that missing sound in ${activeBridge.displayName} and end with a question."
-        }
-    }
-
-    private fun selectNextPacingDirective(
-        nowMs: Long,
-        excludeItemId: String? = null,
-        bypassIntroCooldown: Boolean = false,
-    ): String {
-        val stage0Guard = if (taperingStage == TaperingStage.STAGE_0_ZERO_BASE) {
-            " Keep narration and questions in ${activeBridge.displayName}, using only practiced ${activeLanguage.displayName} words."
-        } else {
-            ""
-        }
-        val handoffGuard = " Always end with a short in-scene question or next story beat."
-
-        // Priority 1: Due R1 delayed retrieval (>= 20s and >= 1 intervening turn)
-        val dueR1 = trackedItems.firstOrNull {
-            it.skill.id != excludeItemId &&
-                it.stage == InCallItemStage.R1_DELAYED &&
-                it.turnsSinceLastPractice >= 1 &&
-                (nowMs - it.lastPracticedAtMs) >= R1_MIN_DELAY_MS
-        }
-        if (dueR1 != null) {
-            activeItemId = dueR1.skill.id
-            return "Next beat: keep the '$themeTitle' scene moving and ask a short in-scene question that invites the learner to recall '${dueR1.skill.glossFor(activeBridge)}' from memory without saying '${dueR1.skill.targetScript}' first.$stage0Guard$handoffGuard"
-        }
-
-        // Priority 2: Due R2 recombined retrieval (>= 90s)
-        val dueR2 = trackedItems.firstOrNull {
-            it.skill.id != excludeItemId &&
-                it.stage == InCallItemStage.R2_RECOMBINED &&
-                it.turnsSinceLastPractice >= 1 &&
-                (nowMs - it.lastPracticedAtMs) >= R2_MIN_DELAY_MS
-        }
-        if (dueR2 != null) {
-            activeItemId = dueR2.skill.id
-            val partner = trackedItems.firstOrNull { it.skill.id != dueR2.skill.id && it.stage != InCallItemStage.PENDING }
-            val comboHint = partner?.let { " combined with '${it.skill.glossFor(activeBridge)}'" }.orEmpty()
-            return "Next beat: advance the '$themeTitle' scene and invite the learner to express '${dueR2.skill.glossFor(activeBridge)}'$comboHint from memory without saying '${dueR2.skill.targetScript}' first.$stage0Guard$handoffGuard"
-        }
-
-        // Priority 3: Unlock NEXT withheld item after 45s spacing floor (or 25s if the previous item
-        // already cleared R1 cold recall, or immediately when rotating off a stuck item).
-        val nextNew = trackedItems.firstOrNull {
-            it.skill.id != excludeItemId && !it.isReview && it.stage == InCallItemStage.PENDING
-        }
-        val previousItemClearedR1 = trackedItems.any {
-            !it.isReview && it.coldRecallPassedInCall && it.stage != InCallItemStage.T0_MOTOR_ECHO
-        }
-        val effectiveSpacingMs = if (previousItemClearedR1) FAST_TRACK_INTRO_SPACING_MS else MIN_NEW_INTRO_SPACING_MS
-        val introCooldownElapsed = bypassIntroCooldown ||
-            lastNewIntroAtMs == 0L ||
-            (nowMs - lastNewIntroAtMs) >= effectiveSpacingMs
-        if (nextNew != null && introCooldownElapsed) {
-            activeItemId = nextNew.skill.id
-            nextNew.stage = InCallItemStage.T0_MOTOR_ECHO
-            nextNew.introducedAtMs = nowMs
-            nextNew.lastPracticedAtMs = nowMs
-            nextNew.turnsSinceLastPractice = 0
-            lastNewIntroAtMs = nowMs
-            introTurns += 1
-            return "Next beat: introduce ONLY '${nextNew.skill.targetScript}' (${nextNew.skill.sandhiPhonetic} = ${nextNew.skill.glossFor(activeBridge)}) naturally inside '$themeTitle'. Pronounce it cleanly once and ask the learner to try it.$stage0Guard$handoffGuard"
-        }
-
-        // Priority 4: Cold exit roleplay (R3) or natural scene progression with practiced phrases
-        val exitCandidate = trackedItems.firstOrNull {
-            it.skill.id != excludeItemId && it.stage == InCallItemStage.R3_COLD_EXIT
-        } ?: trackedItems.firstOrNull {
-            it.skill.id != excludeItemId && it.stage != InCallItemStage.PENDING && it.stage != InCallItemStage.CLEARED
-        }
-        if (exitCandidate != null) {
-            activeItemId = exitCandidate.skill.id
-            return "Next beat (no new vocabulary yet): move the '$themeTitle' scene forward naturally (e.g. next step after the order) and ask a short question that gives the learner a chance to say '${exitCandidate.skill.glossFor(activeBridge)}' from memory without saying '${exitCandidate.skill.targetScript}' first.$stage0Guard$handoffGuard"
-        }
-
-        if (excludeItemId != null) {
-            return "Next beat: keep the '$themeTitle' conversation warm and moving forward with a fresh in-scene question without drilling that phrase again right now.$stage0Guard$handoffGuard"
-        }
-
-        return "Next beat: all planned phrases practiced! Advance the '$themeTitle' story naturally (for example serving the drink, grabbing a seat, or asking about their day) while recycling practiced phrases.$stage0Guard$handoffGuard"
-    }
-
     private fun resetCounters() {
         trackedItems.clear()
         activeEpisode = null
         liveProp = null
         activeItemId = null
+        sessionPlannedAtMs = 0L
         lastNewIntroAtMs = 0L
         introTurns = 0
         retrievalTurns = 0
@@ -873,14 +1093,20 @@ class PedagogicalDirector(
         userSpeechMs = 0L
         tutorSpeechMs = 0L
         onsetSamplesMs.clear()
+        pendingSteeringAfterUserTurn = false
+        lastUserTurnWasMetaOrPushback = false
+        turnsSinceLastSteer = MIN_TURNS_BETWEEN_CALLBACKS
+        pendingFeedback = null
     }
 
     companion object {
         private const val MAX_NEW_ITEM_SPOKEN_MS = 2_000
         private const val MIN_NEW_INTRO_SPACING_MS = 45_000L
         private const val FAST_TRACK_INTRO_SPACING_MS = 25_000L
-        private const val R1_MIN_DELAY_MS = 20_000L
+        private const val R1_MIN_DELAY_MS = 25_000L
         private const val R2_MIN_DELAY_MS = 90_000L
+        private const val MIN_TURNS_BEFORE_CALLBACK = 2
+        private const val MIN_TURNS_BETWEEN_CALLBACKS = 2
         private const val CROSS_SESSION_MIN_GAP_MS = 16L * 3_600_000L
         private const val MAX_RETRIES_BEFORE_RECAST = 2
         private const val MAX_TIER2_AUDITS_PER_SESSION = 8

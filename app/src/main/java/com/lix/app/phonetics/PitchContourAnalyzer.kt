@@ -21,6 +21,10 @@ object PitchContourAnalyzer {
     private const val MIN_SPEECH_HZ = 60f
     private const val MAX_SPEECH_HZ = 650f
 
+    /** Rejects vocal-fry subharmonics and octave-doubling outliers > ~0.78 octaves from utterance median. */
+    private const val OCTAVE_LOW_RATIO = 0.58f
+    private const val OCTAVE_HIGH_RATIO = 1.72f
+
     /** Minimum ~0.35-octave log-span floor so flat Tone 1 speech stays flat instead of amplifying jitter. */
     private const val MIN_LOG_SPAN = 0.24
     private const val DTW_BAND = 6
@@ -174,7 +178,15 @@ object PitchContourAnalyzer {
                 smoothed.add(medianOf3(raw[i - 1], raw[i], raw[i + 1]))
             }
         }
-        return smoothed
+        if (smoothed.size < NormalizedContour.MIN_VOICED_FRAMES) return smoothed
+
+        // Reject creaky-voice / octave-halving clusters far from the utterance median F0.
+        val sorted = smoothed.sorted()
+        val medianHz = sorted[sorted.size / 2]
+        val minBand = medianHz * OCTAVE_LOW_RATIO
+        val maxBand = medianHz * OCTAVE_HIGH_RATIO
+        val inBand = smoothed.filter { it in minBand..maxBand }
+        return if (inBand.size >= NormalizedContour.MIN_VOICED_FRAMES) inBand else smoothed
     }
 
     private fun medianOf3(a: Float, b: Float, c: Float): Float =

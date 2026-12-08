@@ -414,4 +414,54 @@ class PedagogicalDirectorTest {
         assertTrue("Expected attempted zh-CN:mei_guanxi to update", "zh-CN:mei_guanxi" in updatedIds)
         assertFalse("Unattempted zh-CN:bu_keqi must not be updated in FSRS", "zh-CN:bu_keqi" in updatedIds)
     }
+
+    @Test
+    fun `multi-word sentence matching tutor cue is not flagged as wrong-phrase confusion and is excluded from isolated contour comparison`() {
+        val phonetics = MandarinPhoneticsEngine(
+            mapOf(
+                "你" to "ni3",
+                "还" to "hai2",
+                "好" to "hao3",
+                "吗" to "ma5",
+                "我要" to "wo3 yao4",
+                "热的" to "re4 de5",
+                "咖啡" to "ka1 fei1",
+            ),
+        )
+        val director = PedagogicalDirector(phonetics)
+        val items = StarterCurriculum.seedItems()
+            .filter { it.id in setOf("zh-CN:ni_hai_hao_ma", "zh-CN:re_de", "zh-CN:kafei") }
+            .sortedBy { if (it.id == "zh-CN:ni_hai_hao_ma") 0 else 1 }
+            .map { it.copy(masteryStage = MasteryStage.LEARNING, lastReviewMs = 100L, dueAtMs = 200L) }
+
+        director.planSession(
+            language = TargetLanguage.MANDARIN,
+            bridgeLanguage = BridgeLanguage.ENGLISH,
+            level = ProficiencyLevel.ZERO,
+            allItems = items,
+            completedSessionCount = 5,
+            fallbackMemoryBlock = null,
+            nowMs = 1_000_000L,
+        )
+
+        // Session 19 Turn 16-17: active is 你还好吗, tutor asked to say 热的咖啡 first, user says 我要热的咖啡.
+        val sentenceOutcome = director.onUserTurnFinalized(
+            userTranscript = "我要热的咖啡。",
+            lastTutorTranscript = "Word order matters: say '热的咖啡' for hot coffee. After that, ask me again, 'Are you okay?'",
+            onsetMs = 1_400,
+            nowMs = 1_010_000L,
+        )
+        assertFalse("Valid multi-word sentence must not be flagged as confusion error", sentenceOutcome.hadErrorOrRetry)
+        assertFalse("6-character sentence must not be recorded as isolated 2-character re_de contour", sentenceOutcome.isContourComparable)
+        assertEquals(0, sentenceOutcome.hud.auditorCatches)
+
+        // Isolated target phrase 你还好吗 IS contour-comparable.
+        val isolatedOutcome = director.onUserTurnFinalized(
+            userTranscript = "你还好吗？",
+            lastTutorTranscript = "Now ask me: are you okay?",
+            onsetMs = 1_100,
+            nowMs = 1_025_000L,
+        )
+        assertTrue("Isolated 4-character match should be contour-comparable", isolatedOutcome.isContourComparable)
+    }
 }

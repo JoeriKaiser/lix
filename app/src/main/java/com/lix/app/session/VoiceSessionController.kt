@@ -805,7 +805,7 @@ class VoiceSessionController(
         }
 
         val evaluated = outcome.evaluatedItem
-        if (hasTurnAudio && evaluated != null) {
+        if (hasTurnAudio && evaluated != null && outcome.isContourComparable) {
             turnRecordingRingBuffer.record(
                 RecordedTurnClip(
                     itemId = evaluated.id,

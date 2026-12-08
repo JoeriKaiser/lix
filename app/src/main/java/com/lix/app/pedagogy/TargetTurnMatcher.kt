@@ -64,6 +64,28 @@ class TargetTurnMatcher(
             (normPhonetic.length >= 3 && normSpoken.contains(normPhonetic))
     }
 
+    /**
+     * Returns true when [transcript] is an isolated utterance of [target] (within +/- 1 syllable)
+     * rather than a longer multi-phrase sentence like "我要热的咖啡" containing [target] as a fragment.
+     */
+    fun isIsolatedPhraseMatch(
+        transcript: String,
+        target: SkillItem,
+        language: TargetLanguage,
+    ): Boolean {
+        if (language == TargetLanguage.MANDARIN) {
+            val spoken = phonetics.extractHanziOnly(transcript)
+            val expected = phonetics.extractHanziOnly(target.targetScript)
+            if (spoken.isEmpty() || expected.isEmpty()) return false
+            val minLen = (expected.length - 1).coerceAtLeast(1)
+            return spoken.length in minLen..(expected.length + 1)
+        }
+        val spoken = transcript.lowercase().replace(Regex("[\\p{Punct}\\s]+"), "")
+        val expected = target.targetScript.lowercase().replace(Regex("[\\p{Punct}\\s]+"), "")
+        if (spoken.isEmpty() || expected.isEmpty()) return false
+        return spoken.length in (expected.length / 2).coerceAtLeast(1)..(expected.length + 4)
+    }
+
     fun isMetaOrHelpTurn(
         transcript: String,
         language: TargetLanguage,

@@ -39,6 +39,7 @@ data class DirectorTurnOutcome(
     val healedUserTranscript: String? = null,
     val evaluatedItem: SkillItem? = null,
     val hadErrorOrRetry: Boolean = false,
+    val isContourComparable: Boolean = false,
     val hud: DirectorHudSnapshot,
 )
 
@@ -402,6 +403,7 @@ class PedagogicalDirector(
                     silentDirective = directive,
                     evaluatedItem = active.skill,
                     hadErrorOrRetry = false,
+                    isContourComparable = matcher.isIsolatedPhraseMatch(cleanedTranscript, active.skill, activeLanguage),
                     hud = currentHud(),
                 )
             }
@@ -424,6 +426,7 @@ class PedagogicalDirector(
                         ),
                         evaluatedItem = active.skill,
                         hadErrorOrRetry = false,
+                        isContourComparable = matcher.isIsolatedPhraseMatch(cleanedTranscript, active.skill, activeLanguage),
                         hud = currentHud(),
                     )
                 } else {
@@ -438,6 +441,7 @@ class PedagogicalDirector(
                         silentDirective = directive,
                         evaluatedItem = active.skill,
                         hadErrorOrRetry = true,
+                        isContourComparable = matcher.isIsolatedPhraseMatch(cleanedTranscript, active.skill, activeLanguage),
                         hud = currentHud(),
                     )
                 }
@@ -445,8 +449,9 @@ class PedagogicalDirector(
 
             Tier1Match.Ambiguous -> {
                 // If the learner validly produced ANY other unlocked/review phrase (e.g. answering
-                // the tutor's question with 咖啡是热的 while activeItemId pointed at 我要), credit it
-                // cleanly instead of scolding them.
+                // the tutor's question with 我要热的咖啡 while activeItemId pointed at 你还好吗), credit it
+                // cleanly instead of scolding them. Only treat an isolated single-phrase substitution
+                // as a wrong-phrase confusion when the tutor explicitly elicited active.skill.
                 val otherMatched = trackedItems.firstOrNull {
                     it.skill.id != active.skill.id &&
                         it.stage != InCallItemStage.PENDING &&
@@ -455,10 +460,14 @@ class PedagogicalDirector(
                 if (otherMatched != null) {
                     val activeGloss = active.skill.glossFor(activeBridge)
                     val otherGloss = otherMatched.skill.glossFor(activeBridge)
-                    val tutorExplicitlyElicitedActive = active.stage != InCallItemStage.T0_MOTOR_ECHO &&
+                    val isIsolatedOther = matcher.isIsolatedPhraseMatch(cleanedTranscript, otherMatched.skill, activeLanguage)
+                    val tutorMentionedOther = lastTutorTranscript.contains(otherGloss, ignoreCase = true) ||
+                        lastTutorTranscript.contains(otherMatched.skill.targetScript, ignoreCase = true)
+                    val tutorExplicitlyElicitedActive = isIsolatedOther &&
+                        active.stage != InCallItemStage.T0_MOTOR_ECHO &&
                         activeGloss.length >= 4 &&
                         lastTutorTranscript.contains(activeGloss, ignoreCase = true) &&
-                        !lastTutorTranscript.contains(otherGloss, ignoreCase = true)
+                        !tutorMentionedOther
 
                     if (tutorExplicitlyElicitedActive) {
                         auditorCatches += 1
@@ -472,6 +481,7 @@ class PedagogicalDirector(
                             silentDirective = directive,
                             evaluatedItem = active.skill,
                             hadErrorOrRetry = true,
+                            isContourComparable = false,
                             hud = currentHud(),
                         )
                     } else {
@@ -482,6 +492,7 @@ class PedagogicalDirector(
                             silentDirective = directive,
                             evaluatedItem = otherMatched.skill,
                             hadErrorOrRetry = false,
+                            isContourComparable = isIsolatedOther,
                             hud = currentHud(),
                         )
                     }

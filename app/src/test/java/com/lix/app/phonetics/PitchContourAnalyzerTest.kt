@@ -82,6 +82,19 @@ class PitchContourAnalyzerTest {
     }
 
     @Test
+    fun `rejects multi-frame vocal-fry octave-halving cluster so Chao range is not compressed`() {
+        // Reproduces Session 19 Zephyr native clip: ~20 frames at 220-305 Hz plus 3 creaky frames at 81 Hz.
+        val frames = linearSweepFrames(305f, 220f, 20).toMutableList()
+        frames.add(PitchFrame(timeMs = 320, pitchHz = 81f, confidence = 0.8f))
+        frames.add(PitchFrame(timeMs = 336, pitchHz = 82f, confidence = 0.8f))
+        frames.add(PitchFrame(timeMs = 352, pitchHz = 81f, confidence = 0.8f))
+
+        val contour = PitchContourAnalyzer.normalize(frames)
+        assertTrue(contour.isReliable)
+        assertTrue("Creaky 81 Hz outliers must be stripped; minHz was ${contour.minHz}", contour.minHz >= 180f)
+    }
+
+    @Test
     fun `mismatched contour lengths wider than DTW band still produce finite comparison`() {
         val shortContour = PitchContourAnalyzer.normalize(linearSweepFrames(240f, 150f, 20), targetPoints = 10)
         val longContour = PitchContourAnalyzer.normalize(linearSweepFrames(240f, 150f, 20), targetPoints = 32)

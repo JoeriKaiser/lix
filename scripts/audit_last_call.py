@@ -74,6 +74,7 @@ def main() -> int:
             directives = sum(1 for l in logs.splitlines() if "Injected silent [DIRECTOR]" in l)
             audio_audits = sum(1 for l in logs.splitlines() if "Blind audio audit" in l)
             disconnect_lines = [l for l in logs.splitlines() if "Disconnecting transport" in l]
+            replay_lines = [l.split("ReplayFix: ", 1)[1] for l in logs.splitlines() if "ReplayFix: " in l]
             print(f"\n=== RUNTIME TELEMETRY (PID {pid}) ===")
             print(f"  Choreographer jank events : {jank}")
             print(f"  AudioTrack underruns      : {underruns}")
@@ -81,6 +82,10 @@ def main() -> int:
             print(f"  Blind audio audits        : {audio_audits}")
             if disconnect_lines:
                 print(f"  Transport stats           : {disconnect_lines[-1].split('Disconnecting transport ')[-1]}")
+            if replay_lines:
+                print("\n=== REPLAY & FIX CONTOURS ===")
+                for line in replay_lines:
+                    print(f"  {line}")
     except Exception as exc:
         print(f"\n(Skipped logcat telemetry: {exc})")
 

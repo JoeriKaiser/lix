@@ -146,6 +146,7 @@ com.lix.app
 - **Honest reporting:** Never report a check or gate as passing unless it was actually run and succeeded. State any skipped check and the reason.
 - **Documentation-only changes:** Verify links and consistency with the codebase; do not run unrelated Gradle builds solely for ceremony.
 - **Device call audits:** After testing live voice or pedagogy changes on a connected device, run `make audit-call` (`python3 ./scripts/audit_last_call.py`) and check the scorecard, jank count, and `AudioTrack` underruns.
+- **Dogfooding telemetry by default:** Whenever adding or changing a pedagogy, audio, acoustic, or scoring subsystem (for example pitch contours, turn auditing, or floor gating), emit compact, structured logcat telemetry (never logging secrets or credentials) and surface it in `scripts/audit_last_call.py` so real device sessions can be evaluated quantitatively rather than by feel alone.
 - **Meaningful tests:** Add or update deterministic JVM unit tests in `app/src/test` for FSM transitions, FSRS scheduling, phonetics/sandhi rules, protocol parsing, and signal-processing edge cases. Test behavior through `Ports.kt` fakes rather than brittle internals, and never call external networks from unit tests.
 - **Accessibility and layout:** Keep `enableEdgeToEdge()` with proper status/navigation bar insets, minimum 48 dp touch targets, readable contrast (WCAG 2.2 AA), clear screen-reader labels for icon buttons, and stable layouts during state changes.
 

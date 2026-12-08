@@ -370,4 +370,48 @@ class PedagogicalDirectorTest {
         val banter = director.onUserTurnFinalized("好的", onsetMs = 900, nowMs = 1_040_000L)
         assertNull("Unrelated banter should not overwrite active target clip", banter.evaluatedItem)
     }
+
+    @Test
+    fun `skips unattempted review items in finishSession and catches wrong-phrase confusion when tutor explicitly elicited active target`() {
+        val phonetics = MandarinPhoneticsEngine(
+            mapOf(
+                "对不起" to "dui4 bu5 qi3",
+                "没关系" to "mei2 guan1 xi5",
+                "不客气" to "bu4 ke4 qi5",
+            ),
+        )
+        val director = PedagogicalDirector(phonetics)
+        val politenessItems = StarterCurriculum.seedItems()
+            .filter { it.id in setOf("zh-CN:mei_guanxi", "zh-CN:duibuqi", "zh-CN:bu_keqi") }
+            .sortedBy { if (it.id == "zh-CN:mei_guanxi") 0 else 1 }
+            .map { it.copy(masteryStage = MasteryStage.LEARNING, lastReviewMs = 100L, dueAtMs = 200L) }
+
+        director.planSession(
+            language = TargetLanguage.MANDARIN,
+            bridgeLanguage = BridgeLanguage.ENGLISH,
+            level = ProficiencyLevel.ZERO,
+            allItems = politenessItems,
+            completedSessionCount = 5,
+            fallbackMemoryBlock = null,
+            nowMs = 1_000_000L,
+        )
+
+        // Active target is 没关系 ("it doesn't matter"). Learner confuses it with 对不起 ("sorry").
+        val confused = director.onUserTurnFinalized(
+            userTranscript = "对不起。",
+            lastTutorTranscript = "How would you tell me it doesn't matter?",
+            onsetMs = 1_200,
+            nowMs = 1_010_000L,
+        )
+        assertTrue("Expected wrong-phrase confusion flagged as error", confused.hadErrorOrRetry)
+        assertEquals("zh-CN:mei_guanxi", confused.evaluatedItem?.id)
+        assertEquals(1, confused.hud.auditorCatches)
+        assertTrue(requireNotNull(confused.silentDirective).contains("没关系"))
+
+        // Unattempted review item zh-CN:bu_keqi must NOT be credited in finishSession().
+        val report = director.finishSession(sessionId = 99L, nowMs = 1_060_000L)
+        val updatedIds = report.updatedSkillItems.map { it.id }.toSet()
+        assertTrue("Expected attempted zh-CN:mei_guanxi to update", "zh-CN:mei_guanxi" in updatedIds)
+        assertFalse("Unattempted zh-CN:bu_keqi must not be updated in FSRS", "zh-CN:bu_keqi" in updatedIds)
+    }
 }

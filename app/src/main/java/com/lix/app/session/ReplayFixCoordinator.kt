@@ -3,8 +3,11 @@ package com.lix.app.session
 import com.lix.app.audio.TurnAudioBuffer
 import com.lix.app.audio.WavDecoder
 import com.lix.app.domain.model.CallDebriefSummary
+import com.lix.app.domain.model.NormalizedContour
 import com.lix.app.domain.model.PitchFrame
 import com.lix.app.domain.model.ReplayFixItem
+import com.lix.app.domain.model.TargetLanguage
+import com.lix.app.domain.model.ToneComparisonResult
 import com.lix.app.domain.port.AudioCapturePort
 import com.lix.app.domain.port.ClipPlaybackPort
 import com.lix.app.domain.port.PitchExtractorPort
@@ -23,6 +26,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -47,6 +51,8 @@ class ReplayFixCoordinator(
     private val clipPlayback: ClipPlaybackPort,
     private val audioCapture: AudioCapturePort,
     private val onNonFatalError: (operation: String, error: Throwable) -> Unit = { _, _ -> },
+    private val onTelemetry: (message: String) -> Unit = {},
+    private val onRepairSucceeded: (suspend (TargetLanguage) -> Unit)? = null,
     dispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val audioLifecycleDispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1),
 ) {
@@ -58,6 +64,7 @@ class ReplayFixCoordinator(
     val state: StateFlow<ReplayFixState> = _state.asStateFlow()
 
     private var activeSessionId: Long = -1L
+    private var activeLanguage: TargetLanguage = TargetLanguage.MANDARIN
     private var hydrateJob: Job? = null
     private var retryAutoStopJob: Job? = null
     private var retryScoreJob: Job? = null
@@ -78,6 +85,7 @@ class ReplayFixCoordinator(
         val myGen: Long
         synchronized(stateLock) {
             if (debrief.sessionId == activeSessionId) return
+            activeLanguage = debrief.language
             myGen = resetInternalLocked(nextSessionId = debrief.sessionId, initialItems = debrief.replayFixItems)
         }
         clipPlayback.stop()
@@ -174,6 +182,14 @@ class ReplayFixCoordinator(
                     speakerMaxHz = nativeBounds?.second,
                 )
                 val comparison = PitchContourAnalyzer.compare(userContour, nativeContour)
+                logContourTelemetry(
+                    phase = "initial",
+                    itemId = itemId,
+                    voiceName = voiceName,
+                    userContour = userContour,
+                    nativeContour = nativeContour,
+                    comparison = comparison,
+                )
 
                 updateItemIfCurrent(myGen, itemId) { current ->
                     current.copy(
@@ -314,6 +330,19 @@ class ReplayFixCoordinator(
                 speakerMaxHz = nativeBounds?.second,
             )
             val updatedComparison = PitchContourAnalyzer.compare(userContour, nativeContour)
+            logContourTelemetry(
+                phase = "retry",
+                itemId = itemId,
+                voiceName = voiceName.orEmpty(),
+                userContour = userContour,
+                nativeContour = nativeContour,
+                comparison = updatedComparison,
+            )
+
+            val lang = synchronized(stateLock) { activeLanguage }
+            val wasAlreadyRepaired = _state.value.items.firstOrNull { it.itemId == itemId }?.let {
+                it.hasRetried && it.comparison?.isGoodMatch == true
+            } == true
 
             updateItemIfCurrent(myGen, itemId) { current ->
                 current.copy(
@@ -322,6 +351,10 @@ class ReplayFixCoordinator(
                     hasRetried = true,
                     reasonLabel = if (updatedComparison?.isGoodMatch == true) "Repaired" else "Retry recorded",
                 )
+            }
+
+            if (updatedComparison?.isGoodMatch == true && !wasAlreadyRepaired) {
+                runLogged("record replay repair") { onRepairSucceeded?.invoke(lang) }
             }
         }
 
@@ -395,6 +428,27 @@ class ReplayFixCoordinator(
                 )
             }
         }
+    }
+
+    private fun logContourTelemetry(
+        phase: String,
+        itemId: String,
+        voiceName: String,
+        userContour: NormalizedContour,
+        nativeContour: NormalizedContour,
+        comparison: ToneComparisonResult?,
+    ) {
+        val voiceTag = voiceName.ifBlank { "none" }
+        val userRange = "${userContour.voicedFrameCount}(${userContour.minHz.toInt()}-${userContour.maxHz.toInt()}Hz)"
+        val nativeRange = "${nativeContour.voicedFrameCount}(${nativeContour.minHz.toInt()}-${nativeContour.maxHz.toInt()}Hz)"
+        val message = if (comparison != null) {
+            val shapeStr = String.format(Locale.US, "%.2f", comparison.shapeError)
+            val regStr = String.format(Locale.US, "%+.2f", comparison.registerShift)
+            "[$phase] item=$itemId voice=$voiceTag match=${comparison.isGoodMatch} shapeErr=$shapeStr regShift=$regStr userVoiced=$userRange nativeVoiced=$nativeRange spanFloor=${userContour.usedSpanFloor}/${nativeContour.usedSpanFloor} diag=\"${comparison.diagnosis}\""
+        } else {
+            "[$phase] item=$itemId voice=$voiceTag match=unreliable userVoiced=$userRange nativeVoiced=$nativeRange"
+        }
+        onTelemetry(message)
     }
 
     private inline fun <T> runLogged(operation: String, block: () -> T): T? =

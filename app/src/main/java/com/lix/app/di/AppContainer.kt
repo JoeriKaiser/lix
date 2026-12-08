@@ -31,6 +31,8 @@ import com.lix.app.transport.gemini.GeminiTurnAuditor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import java.io.File
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 
 /**
  * Explicit manual dependency graph. No reflection or codegen magic.
@@ -71,6 +73,19 @@ class AppContainer(appContext: Context) {
         audioCapture = audioCapture,
         onNonFatalError = { operation, error ->
             Log.w(TAG, "ReplayFixCoordinator $operation failed: ${error.message}", error)
+        },
+        onTelemetry = { message ->
+            Log.i("ReplayFix", message)
+        },
+        onRepairSucceeded = { language ->
+            val todayIso = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)
+            sessionRepository.recordPracticeDay(
+                dateIso = todayIso,
+                language = language,
+                coldRecalls = 0,
+                repairedErrors = 1,
+                spokenSeconds = 0,
+            )
         },
         audioLifecycleDispatcher = audioLifecycleDispatcher,
     )

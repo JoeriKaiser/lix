@@ -74,12 +74,16 @@ class ReplayFixCoordinatorTest {
         }
 
         val fakeCapture = FakeCapture(retryUserPcm)
+        val telemetryLines = mutableListOf<String>()
+        var repairCallbacks = 0
 
         val coordinator = ReplayFixCoordinator(
             referenceTts = fakeTts,
             pitchExtractor = fakePitch,
             clipPlayback = fakePlayback,
             audioCapture = fakeCapture,
+            onTelemetry = { telemetryLines.add(it) },
+            onRepairSucceeded = { repairCallbacks += 1 },
             dispatcher = dispatcher,
             audioLifecycleDispatcher = dispatcher,
         )
@@ -112,6 +116,9 @@ class ReplayFixCoordinatorTest {
         assertTrue(repaired.hasRetried)
         assertTrue("Expected retry contour to match native Tone 4", repaired.comparison!!.isGoodMatch)
         assertEquals("Repaired", repaired.reasonLabel)
+        assertEquals(1, repairCallbacks)
+        assertTrue("Expected [initial] contour telemetry", telemetryLines.any { it.startsWith("[initial]") && it.contains("shapeErr=") })
+        assertTrue("Expected [retry] contour telemetry", telemetryLines.any { it.startsWith("[retry]") && it.contains("match=true") })
     }
 
     @Test

@@ -87,6 +87,7 @@ class PedagogicalDirector(
         var hadL1Slip: Boolean = false,
         var bestOnsetMs: Int = 0,
         var coldRecallPassedInCall: Boolean = false,
+        var attemptedInCall: Boolean = false,
     )
 
     private var activeLanguage: TargetLanguage = TargetLanguage.MANDARIN
@@ -372,8 +373,14 @@ class PedagogicalDirector(
         val slippedItem = matcher.detectKnownL1Slip(cleanedTranscript, practicedItems, activeLanguage, activeBridge)
         if (slippedItem != null) {
             auditorCatches += 1
+            active.attemptedInCall = true
             active.hadL1Slip = true
             active.requiredPrompt = true
+            trackedItems.firstOrNull { it.skill.id == slippedItem.id }?.let {
+                it.attemptedInCall = true
+                it.hadL1Slip = true
+                it.requiredPrompt = true
+            }
             val directive = "Next beat: learner used ${activeBridge.displayName} for '${slippedItem.glossFor(activeBridge)}' (${slippedItem.targetScript} / ${slippedItem.sandhiPhonetic}). If you have not already elicited it, invite them playfully to say it in ${activeLanguage.displayName} without saying the answer first, and end with a clear question."
             return DirectorTurnOutcome(
                 silentDirective = directive,
@@ -446,15 +453,38 @@ class PedagogicalDirector(
                         matcher.matchesTarget(cleanedTranscript, it.skill, activeLanguage)
                 }
                 if (otherMatched != null) {
-                    val primedOther = lastTutorTranscript.isNotBlank() &&
-                        matcher.matchesTarget(lastTutorTranscript, otherMatched.skill, activeLanguage)
-                    val directive = advanceAfterSuccess(otherMatched, primedOther, onsetMs, nowMs)
-                    DirectorTurnOutcome(
-                        silentDirective = directive,
-                        evaluatedItem = otherMatched.skill,
-                        hadErrorOrRetry = false,
-                        hud = currentHud(),
-                    )
+                    val activeGloss = active.skill.glossFor(activeBridge)
+                    val otherGloss = otherMatched.skill.glossFor(activeBridge)
+                    val tutorExplicitlyElicitedActive = active.stage != InCallItemStage.T0_MOTOR_ECHO &&
+                        activeGloss.length >= 4 &&
+                        lastTutorTranscript.contains(activeGloss, ignoreCase = true) &&
+                        !lastTutorTranscript.contains(otherGloss, ignoreCase = true)
+
+                    if (tutorExplicitlyElicitedActive) {
+                        auditorCatches += 1
+                        val directive = handleTargetFailure(
+                            item = active,
+                            missingElement = "said ${otherMatched.skill.targetScript} ($otherGloss) instead of ${active.skill.targetScript} ($activeGloss)",
+                            nowMs = nowMs,
+                            audioConfirmed = false,
+                        )
+                        DirectorTurnOutcome(
+                            silentDirective = directive,
+                            evaluatedItem = active.skill,
+                            hadErrorOrRetry = true,
+                            hud = currentHud(),
+                        )
+                    } else {
+                        val primedOther = lastTutorTranscript.isNotBlank() &&
+                            matcher.matchesTarget(lastTutorTranscript, otherMatched.skill, activeLanguage)
+                        val directive = advanceAfterSuccess(otherMatched, primedOther, onsetMs, nowMs)
+                        DirectorTurnOutcome(
+                            silentDirective = directive,
+                            evaluatedItem = otherMatched.skill,
+                            hadErrorOrRetry = false,
+                            hud = currentHud(),
+                        )
+                    }
                 } else {
                     // Valid creative or conversational turn: advance forward pacing without scolding
                     // and do not label unrelated banter as a recording of active.skill.
@@ -555,7 +585,7 @@ class PedagogicalDirector(
         var crossSessionWins = 0
 
         for (tracked in trackedItems) {
-            if (tracked.stage == InCallItemStage.PENDING) continue
+            if (tracked.stage == InCallItemStage.PENDING || !tracked.attemptedInCall) continue
             val passed = !tracked.hadFailure || tracked.coldRecallPassedInCall
             val grade = SpokenFsrsScheduler.inferGrade(
                 passed = passed,
@@ -625,6 +655,7 @@ class PedagogicalDirector(
         onsetMs: Int,
         nowMs: Long,
     ): String {
+        item.attemptedInCall = true
         if (item.retriesOnCurrentAttempt > 0) {
             repairedErrors += 1
         }
@@ -709,6 +740,7 @@ class PedagogicalDirector(
         nowMs: Long,
         audioConfirmed: Boolean = false,
     ): String {
+        item.attemptedInCall = true
         item.retriesOnCurrentAttempt += 1
         item.hadFailure = true
         item.requiredPrompt = true

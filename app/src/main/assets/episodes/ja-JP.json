@@ -1,0 +1,50 @@
+[
+  {
+    "id": "ja_ep01_shibuya_cafe",
+    "languageCode": "ja-JP",
+    "orderIndex": 1,
+    "title": "Shibuya Coffee Stand",
+    "npcName": "Kenji",
+    "settingSummary": "A tiny wood-counter coffee stand in Shibuya. Kenji greets you behind the pour-over bar.",
+    "targetItemIds": ["ja-JP:sumimasen", "ja-JP:koohii", "ja-JP:kudasai", "ja-JP:atsui"],
+    "prop": {
+      "type": "MENU_CARD",
+      "title": "Shibuya Drip",
+      "subtitle": "Hand-poured coffee",
+      "items": [
+        { "id": "coffee", "script": "コーヒー", "phonetic": "kōhī", "glossEn": "House Coffee", "glossFr": "Cafe maison", "detail": "¥550", "badge": "HOT / COLD", "available": true },
+        { "id": "tea", "script": "おちゃ", "phonetic": "ocha", "glossEn": "Green Tea", "glossFr": "The vert", "detail": "¥450", "badge": "HOT", "available": true }
+      ]
+    },
+    "frictionEvent": {
+      "triggerAfterR1Count": 2,
+      "bannerText": "Hot drip just sold out - cold brew ready",
+      "propMutation": { "itemId": "coffee", "badge": "COLD ONLY", "available": true },
+      "verbalCue": "Kenji apologizes warmly out loud that the hot batch just ran out and asks if cold coffee is okay instead."
+    }
+  },
+  {
+    "id": "ja_ep02_konbini_checkout",
+    "languageCode": "ja-JP",
+    "orderIndex": 2,
+    "title": "Konbini Checkout",
+    "npcName": "Yuki",
+    "settingSummary": "A late-evening Tokyo convenience store register. Yuki scans your cold drink and rice ball.",
+    "targetItemIds": ["ja-JP:tsumetai", "ja-JP:ikura_desu_ka", "ja-JP:fukuro", "ja-JP:arigatou"],
+    "prop": {
+      "type": "RECEIPT_CARD",
+      "title": "Konbini Register",
+      "subtitle": "Counter 1",
+      "items": [
+        { "id": "drink", "script": "つめたい", "phonetic": "tsumetai", "glossEn": "Cold tea", "glossFr": "The froid", "detail": "¥160", "badge": "SCANNED", "available": true },
+        { "id": "bag", "script": "ふくろ", "phonetic": "fukuro", "glossEn": "Plastic bag", "glossFr": "Sac", "detail": "¥5", "badge": "OPTIONAL", "available": true }
+      ]
+    },
+    "frictionEvent": {
+      "triggerAfterR1Count": 2,
+      "bannerText": "Bag costs ¥5 extra - ask if needed",
+      "propMutation": { "itemId": "bag", "badge": "+¥5 EXTRA", "available": true },
+      "verbalCue": "Yuki mentions out loud that bags cost 5 yen and asks whether you want one before ringing up the total."
+    }
+  }
+]

@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Pulls lix_sessions.db and recent logcat from a connected adb device and prints a call scorecard."""
+
+import sqlite3
+import subprocess
+import sys
+import tempfile
+
+
+def adb(args: list[str], binary: bool = False):
+    cmd = ["adb"] + args
+    return subprocess.check_output(cmd) if binary else subprocess.check_output(cmd, text=True)
+
+
+def main() -> int:
+    db_bytes = adb(["exec-out", "run-as com.lix.app cat databases/lix_sessions.db"], binary=True)
+    with tempfile.NamedTemporaryFile(suffix=".db") as f:
+        f.write(db_bytes)
+        f.flush()
+        conn = sqlite3.connect(f.name)
+
+        session = conn.execute(
+            "SELECT id, language_code, level_id, (ended_at_ms - started_at_ms)/1000.0, annotated_summary "
+            "FROM sessions ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        if not session:
+            print("No saved sessions found.")
+            return 0
+
+        sid, lang, level, dur_s, notes = session
+        print(f"=== LIX CALL SCORECARD (Session #{sid} | {lang} | {level} | {dur_s:.1f}s) ===")
+
+        card = conn.execute(
+            "SELECT new_items_count, max_new_items_budget, retrieval_turns, intro_turns, "
+            "user_floor_share, auditor_catches, cold_recalls_passed, avg_onset_ms "
+            "FROM session_scorecards WHERE session_id = ?",
+            (sid,),
+        ).fetchone()
+        if card:
+            new_c, max_b, retr, intro, floor, catches, cold, onset = card
+            ratio = retr / intro if intro > 0 else float(retr)
+            print(f"  New items budget : {new_c}/{max_b}  (target <= {max_b})")
+            print(f"  Retrieval:Intro  : {ratio:.1f}:1 ({retr} retrieval / {intro} intro, target >= 3:1)")
+            print(f"  Learner floor    : {floor * 100:.0f}%  (target >= 40%)")
+            print(f"  Auditor catches  : {catches}")
+            print(f"  Cold recalls     : {cold}")
+            print(f"  Avg onset latency: {onset} ms")
+        else:
+            print("  (No v3 scorecard saved for this session)")
+
+        skills = conn.execute(
+            "SELECT mastery_stage, COUNT(*) FROM skill_items WHERE language_code = ? GROUP BY mastery_stage",
+            (lang,),
+        ).fetchall()
+        print("  Skill graph      :", ", ".join(f"{st}={cnt}" for st, cnt in skills))
+
+        if notes:
+            print("\n=== ANNOTATED NOTES ===")
+            print(notes)
+
+        print("\n=== TRANSCRIPT ===")
+        for seq, spk, txt in conn.execute(
+            "SELECT seq, speaker, text FROM transcript_entries WHERE session_id = ? ORDER BY seq",
+            (sid,),
+        ):
+            print(f"  [{seq:02d}] {spk:6s}: {txt}")
+
+    try:
+        pid = adb(["shell", "pidof", "com.lix.app"]).strip()
+        if pid:
+            logs = adb(["logcat", "-d", f"--pid={pid}"])
+            jank = sum(1 for l in logs.splitlines() if "Choreographer: Skipped" in l)
+            underruns = sum(1 for l in logs.splitlines() if "AudioTrack: restartIfDisabled" in l)
+            directives = sum(1 for l in logs.splitlines() if "Injected silent [DIRECTOR]" in l)
+            audio_audits = sum(1 for l in logs.splitlines() if "Blind audio audit" in l)
+            disconnect_lines = [l for l in logs.splitlines() if "Disconnecting transport" in l]
+            print(f"\n=== RUNTIME TELEMETRY (PID {pid}) ===")
+            print(f"  Choreographer jank events : {jank}")
+            print(f"  AudioTrack underruns      : {underruns}")
+            print(f"  Silent [DIRECTOR] cues    : {directives}")
+            print(f"  Blind audio audits        : {audio_audits}")
+            if disconnect_lines:
+                print(f"  Transport stats           : {disconnect_lines[-1].split('Disconnecting transport ')[-1]}")
+    except Exception as exc:
+        print(f"\n(Skipped logcat telemetry: {exc})")
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

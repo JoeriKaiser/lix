@@ -1,0 +1,243 @@
+[
+  {
+    "id": "zh_ep01_cafe_order",
+    "languageCode": "zh-CN",
+    "orderIndex": 1,
+    "title": "Lin's Coffee Counter",
+    "npcName": "Lin",
+    "settingSummary": "A neighborhood coffee counter in Beijing. Lin stands behind the espresso bar greeting morning regulars.",
+    "targetItemIds": ["zh-CN:wo_yao", "zh-CN:kafei", "zh-CN:re_de", "zh-CN:bu_yao"],
+    "prop": {
+      "type": "MENU_CARD",
+      "title": "Lin's Coffee",
+      "subtitle": "Gulou Street, Beijing",
+      "items": [
+        { "id": "coffee", "script": "咖啡", "phonetic": "kāfēi", "glossEn": "Coffee", "glossFr": "Cafe", "detail": "¥28", "badge": "HOT / ICED", "available": true },
+        { "id": "tea", "script": "茶", "phonetic": "chá", "glossEn": "Tea", "glossFr": "The", "detail": "¥22", "badge": "HOT", "available": true },
+        { "id": "milk", "script": "牛奶", "phonetic": "niúnǎi", "glossEn": "Milk", "glossFr": "Lait", "detail": "¥18", "badge": "COLD", "available": true }
+      ]
+    },
+    "frictionEvent": {
+      "triggerAfterR1Count": 2,
+      "bannerText": "Hot-water tap broke - coffee is iced only",
+      "propMutation": { "itemId": "coffee", "badge": "ICED ONLY", "available": true },
+      "verbalCue": "Lin suddenly notices the espresso hot-water tap just broke, so coffee is only available iced right now. Explain this naturally out loud so the learner reacts, switches, or refuses iced."
+    }
+  },
+  {
+    "id": "zh_ep02_apology_table",
+    "languageCode": "zh-CN",
+    "orderIndex": 2,
+    "title": "Bumped Table Apology",
+    "npcName": "Mei",
+    "settingSummary": "A crowded window table at a tea house. You accidentally bump Mei's elbow while carrying an iced drink.",
+    "targetItemIds": ["zh-CN:duibuqi", "zh-CN:mei_guanxi", "zh-CN:xiexie", "zh-CN:bu_keqi"],
+    "prop": {
+      "type": "MENU_CARD",
+      "title": "Window Table #4",
+      "subtitle": "Two cups on a tight table",
+      "items": [
+        { "id": "iced_drink", "script": "冰的", "phonetic": "bīng de", "glossEn": "Iced drink", "glossFr": "Boisson glacee", "detail": "1 cup", "badge": "TIPPED", "available": true },
+        { "id": "napkin", "script": "纸巾", "phonetic": "zhǐjīn", "glossEn": "Napkins", "glossFr": "Serviettes", "detail": "Counter", "badge": "NEEDED", "available": true }
+      ]
+    },
+    "frictionEvent": {
+      "triggerAfterR1Count": 2,
+      "bannerText": "Mei hands you extra napkins from her bag",
+      "propMutation": { "itemId": "napkin", "badge": "SHARED", "available": true },
+      "verbalCue": "Mei laughs it off and hands you a pack of tissues to wipe the table, prompting a warm thank-you and polite exchange."
+    }
+  },
+  {
+    "id": "zh_ep03_subway_checkin",
+    "languageCode": "zh-CN",
+    "orderIndex": 3,
+    "title": "Outside the Subway",
+    "npcName": "Wei",
+    "settingSummary": "You run into your friend Wei outside the subway exit after a long workday.",
+    "targetItemIds": ["zh-CN:ni_hai_hao_ma", "zh-CN:wo_hen_lei", "zh-CN:weishenme", "zh-CN:yinwei"],
+    "prop": {
+      "type": "MAP_CARD",
+      "title": "Subway Exit A",
+      "subtitle": "7:30 PM - Evening rush",
+      "items": [
+        { "id": "exit_a", "script": "地铁站", "phonetic": "dìtiězhàn", "glossEn": "Subway exit", "glossFr": "Sortie metro", "detail": "Here now", "badge": "MEETING", "available": true },
+        { "id": "cafe_stop", "script": "咖啡", "phonetic": "kāfēi", "glossEn": "Corner cafe", "glossFr": "Cafe du coin", "detail": "2 min walk", "badge": "OPEN", "available": true }
+      ]
+    },
+    "frictionEvent": {
+      "triggerAfterR1Count": 2,
+      "bannerText": "Light rain starts outside Exit A",
+      "propMutation": { "itemId": "exit_a", "badge": "RAINING", "available": true },
+      "verbalCue": "Light rain starts falling outside the subway exit. Wei mentions it aloud and asks why you look tired and whether to step inside the nearby cafe."
+    }
+  },
+  {
+    "id": "zh_ep04_street_bill",
+    "languageCode": "zh-CN",
+    "orderIndex": 4,
+    "title": "Night Market Bill",
+    "npcName": "Uncle Chen",
+    "settingSummary": "A lively Beijing night-market dumpling stall. You are ready to check the price and pay.",
+    "targetItemIds": ["zh-CN:duoshao_qian", "zh-CN:tai_gui_le", "zh-CN:zhege", "zh-CN:maidan"],
+    "prop": {
+      "type": "RECEIPT_CARD",
+      "title": "Chen's Stall Receipt",
+      "subtitle": "Table 2 - Evening order",
+      "items": [
+        { "id": "dumplings", "script": "这个", "phonetic": "zhège", "glossEn": "Pan-fried dumplings", "glossFr": "Raviolis grilles", "detail": "¥24", "badge": "1 PLATE", "available": true },
+        { "id": "tea_cup", "script": "一杯", "phonetic": "yì bēi", "glossEn": "One cup of tea", "glossFr": "Une tasse de the", "detail": "¥10", "badge": "1 CUP", "available": true }
+      ]
+    },
+    "frictionEvent": {
+      "triggerAfterR1Count": 2,
+      "bannerText": "Receipt jumped to ¥68 by mistake",
+      "propMutation": { "itemId": "dumplings", "badge": "BILLED ¥68!", "available": true, "detailOverride": "¥68" },
+      "verbalCue": "Uncle Chen accidentally reads the next table's total of 68 kuai out loud. Let the learner react that it is too expensive so Chen checks the slip and corrects it back to 34 kuai."
+    }
+  },
+  {
+    "id": "zh_ep05_noodle_shop",
+    "languageCode": "zh-CN",
+    "orderIndex": 5,
+    "title": "Lanzhou Noodle Counter",
+    "npcName": "Master Ma",
+    "settingSummary": "A steaming hand-pulled beef noodle counter. Master Ma calls out for your bowl preferences.",
+    "targetItemIds": ["zh-CN:miantiao", "zh-CN:bu_la", "zh-CN:yi_wan", "zh-CN:hen_haochi"],
+    "prop": {
+      "type": "MENU_CARD",
+      "title": "Lanzhou Noodles",
+      "subtitle": "Fresh hand-pulled bowls",
+      "items": [
+        { "id": "noodles", "script": "面条", "phonetic": "miàntiáo", "glossEn": "Beef noodles", "glossFr": "Nouilles au boeuf", "detail": "¥26", "badge": "1 BOWL", "available": true },
+        { "id": "chili", "script": "辣", "phonetic": "là", "glossEn": "Chili oil", "glossFr": "Huile pimentee", "detail": "Included", "badge": "DEFAULT HOT", "available": true }
+      ]
+    },
+    "frictionEvent": {
+      "triggerAfterR1Count": 2,
+      "bannerText": "Chef is about to ladle extra chili oil",
+      "propMutation": { "itemId": "chili", "badge": "EXTRA SPICY!", "available": true },
+      "verbalCue": "Master Ma lifts a big ladle of bright red chili oil over your bowl and asks out loud if you want extra spicy. Give the learner a clear chance to say not spicy."
+    }
+  },
+  {
+    "id": "zh_ep06_subway_directions",
+    "languageCode": "zh-CN",
+    "orderIndex": 6,
+    "title": "Finding the Subway Gate",
+    "npcName": "Xiao Yu",
+    "settingSummary": "A busy intersection near Chaoyangmen. You ask a local commuter where the subway station entrance is.",
+    "targetItemIds": ["zh-CN:zai_nali", "zh-CN:ditiezhan", "zh-CN:wang_zuo", "zh-CN:wang_you"],
+    "prop": {
+      "type": "MAP_CARD",
+      "title": "Chaoyangmen Crossing",
+      "subtitle": "Walking map - 3 min to train",
+      "items": [
+        { "id": "left_turn", "script": "往左", "phonetic": "wǎng zuǒ", "glossEn": "Exit B (Left)", "glossFr": "Sortie B (Gauche)", "detail": "100m", "badge": "OPEN", "available": true },
+        { "id": "right_turn", "script": "往右", "phonetic": "wǎng yòu", "glossEn": "Exit C (Right)", "glossFr": "Sortie C (Droite)", "detail": "180m", "badge": "ELEVATOR", "available": true }
+      ]
+    },
+    "frictionEvent": {
+      "triggerAfterR1Count": 2,
+      "bannerText": "Exit B on the left is closed for maintenance",
+      "propMutation": { "itemId": "left_turn", "badge": "CLOSED", "available": false },
+      "verbalCue": "Xiao Yu suddenly remembers Exit B on the left is closed for repairs today, explains this out loud, and asks you to confirm turning right toward Exit C instead."
+    }
+  },
+  {
+    "id": "zh_ep07_taxi_dropoff",
+    "languageCode": "zh-CN",
+    "orderIndex": 7,
+    "title": "Late-Night Taxi Ride",
+    "npcName": "Driver Wang",
+    "settingSummary": "You are riding in a Beijing taxi approaching your hotel street after dinner.",
+    "targetItemIds": ["zh-CN:wo_qu", "zh-CN:ting_zheli", "zh-CN:man_yidian", "zh-CN:fapiao"],
+    "prop": {
+      "type": "MAP_CARD",
+      "title": "Taxi Route",
+      "subtitle": "Approaching hotel lane",
+      "items": [
+        { "id": "lane", "script": "停这里", "phonetic": "tíng zhèlǐ", "glossEn": "Corner drop-off", "glossFr": "Arret au coin", "detail": "50m ahead", "badge": "CLEAR", "available": true },
+        { "id": "receipt", "script": "发票", "phonetic": "fāpiào", "glossEn": "Printed receipt", "glossFr": "Recu imprime", "detail": "¥38", "badge": "METER", "available": true }
+      ]
+    },
+    "frictionEvent": {
+      "triggerAfterR1Count": 2,
+      "bannerText": "Delivery truck blocks the hotel gate",
+      "propMutation": { "itemId": "lane", "badge": "BLOCKED AHEAD", "available": true },
+      "verbalCue": "Driver Wang spots a delivery van blocking the hotel gate ahead and asks out loud if he should slow down and stop right here at the corner."
+    }
+  },
+  {
+    "id": "zh_ep08_convenience_store",
+    "languageCode": "zh-CN",
+    "orderIndex": 8,
+    "title": "Convenience Store Checkout",
+    "npcName": "Clerk Jing",
+    "settingSummary": "A bright late-night convenience store counter. You are buying bottled water and a warm snack.",
+    "targetItemIds": ["zh-CN:shui", "zh-CN:daizi", "zh-CN:keyi_ma", "zh-CN:saoma"],
+    "prop": {
+      "type": "RECEIPT_CARD",
+      "title": "Express Counter",
+      "subtitle": "Scan to pay",
+      "items": [
+        { "id": "water", "script": "水", "phonetic": "shuǐ", "glossEn": "Mineral water", "glossFr": "Eau minerale", "detail": "¥4", "badge": "SCANNED", "available": true },
+        { "id": "bag", "script": "袋子", "phonetic": "dàizi", "glossEn": "Carry bag", "glossFr": "Sac", "detail": "¥1", "badge": "OPTIONAL", "available": true }
+      ]
+    },
+    "frictionEvent": {
+      "triggerAfterR1Count": 2,
+      "bannerText": "Card terminal offline - QR scan only",
+      "propMutation": { "itemId": "bag", "badge": "QR ONLY", "available": true },
+      "verbalCue": "Clerk Jing notices the card terminal is offline and explains out loud that only QR code scanning works right now, and asks if you want a bag."
+    }
+  },
+  {
+    "id": "zh_ep09_hotel_checkin",
+    "languageCode": "zh-CN",
+    "orderIndex": 9,
+    "title": "Hotel Front Desk",
+    "npcName": "Receptionist Li",
+    "settingSummary": "A calm boutique hotel lobby in Shanghai. You step up to check into your reserved room.",
+    "targetItemIds": ["zh-CN:fangjian", "zh-CN:huzhao", "zh-CN:wifi_mima", "zh-CN:jidian"],
+    "prop": {
+      "type": "CHECKIN_CARD",
+      "title": "Lantern Inn Check-In",
+      "subtitle": "Reservation #408",
+      "items": [
+        { "id": "room", "script": "房间", "phonetic": "fángjiān", "glossEn": "Quiet double room", "glossFr": "Chambre calme", "detail": "Floor 3", "badge": "READY", "available": true },
+        { "id": "breakfast", "script": "几点", "phonetic": "jǐ diǎn", "glossEn": "Breakfast hours", "glossFr": "Petit-dejeuner", "detail": "7:00-10:00", "badge": "INCLUDED", "available": true }
+      ]
+    },
+    "frictionEvent": {
+      "triggerAfterR1Count": 2,
+      "bannerText": "Floor 3 is still being cleaned - Floor 8 ready now",
+      "propMutation": { "itemId": "room", "badge": "FLOOR 8 NOW", "available": true, "detailOverride": "Floor 8" },
+      "verbalCue": "Receptionist Li checks the screen and tells you out loud that Floor 3 is still being cleaned, offering a quiet room on Floor 8 right now and asking for your passport."
+    }
+  },
+  {
+    "id": "zh_ep10_pharmacy",
+    "languageCode": "zh-CN",
+    "orderIndex": 10,
+    "title": "Neighborhood Pharmacy",
+    "npcName": "Pharmacist Zhou",
+    "settingSummary": "A neighborhood pharmacy counter. You stopped in with a mild headache and sore throat.",
+    "targetItemIds": ["zh-CN:touteng", "zh-CN:yao", "zh-CN:duojiu", "zh-CN:meishi"],
+    "prop": {
+      "type": "CHECKIN_CARD",
+      "title": "Green Cross Pharmacy",
+      "subtitle": "Over-the-counter desk",
+      "items": [
+        { "id": "med", "script": "药", "phonetic": "yào", "glossEn": "Headache relief", "glossFr": "Antidouleur", "detail": "¥25", "badge": "IN STOCK", "available": true },
+        { "id": "schedule", "script": "多久", "phonetic": "duōjiǔ", "glossEn": "Dosage interval", "glossFr": "Frequence", "detail": "Every 6h", "badge": "AFTER FOOD", "available": true }
+      ]
+    },
+    "frictionEvent": {
+      "triggerAfterR1Count": 2,
+      "bannerText": "Standard box causes drowsiness - daytime box available",
+      "propMutation": { "itemId": "med", "badge": "DAYTIME FORMULA", "available": true },
+      "verbalCue": "Pharmacist Zhou warns you out loud that the standard headache medicine makes people sleepy and offers the non-drowsy daytime formula instead."
+    }
+  }
+]

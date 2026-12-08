@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Allowlist SQLite learner history only; sharedpref (lix_prefs.xml with local API key) is excluded. -->
+    <include domain="database" path="." />
+</full-backup-content>

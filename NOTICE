@@ -1,0 +1,18 @@
+Lix
+Copyright (C) 2026 Lix Contributors
+
+The Lix application source code is licensed under the GNU General Public License
+v3.0 (GPLv3). See the LICENSE file for the full text.
+
+Third-party data attributions
+-----------------------------
+
+1. CC-CEDICT Mandarin Lexicon
+   File: app/src/main/assets/lexicon/mandarin_pinyin.tsv
+   Source: CC-CEDICT, maintained by MDBG (https://cc-cedict.org/wiki/)
+   License: Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)
+            https://creativecommons.org/licenses/by-sa/4.0/
+
+   The bundled Mandarin word-level Pinyin lookup table is a stripped derivative
+   generated from CC-CEDICT (headwords and numbered Pinyin readings only). That
+   asset file remains licensed under CC BY-SA 4.0.

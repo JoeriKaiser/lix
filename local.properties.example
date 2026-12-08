@@ -1,0 +1,5 @@
+# Copy this file to local.properties (gitignored) and fill in your local paths.
+# Do NOT commit local.properties or your API key.
+
+sdk.dir=/path/to/Android/Sdk
+GEMINI_API_KEY=

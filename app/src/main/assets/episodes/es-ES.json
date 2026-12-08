@@ -1,0 +1,50 @@
+[
+  {
+    "id": "es_ep01_madrid_cafe",
+    "languageCode": "es-ES",
+    "orderIndex": 1,
+    "title": "Madrid Morning Bar",
+    "npcName": "Lucia",
+    "settingSummary": "A sunny marble-counter cafe bar in Madrid. Lucia wipes espresso cups and asks what you are having.",
+    "targetItemIds": ["es-ES:quiero", "es-ES:un_cafe", "es-ES:con_leche", "es-ES:sin_azucar"],
+    "prop": {
+      "type": "MENU_CARD",
+      "title": "Bar Sol",
+      "subtitle": "Desayunos - Madrid",
+      "items": [
+        { "id": "coffee", "script": "un café", "phonetic": "un café", "glossEn": "Espresso / Coffee", "glossFr": "Cafe", "detail": "€2.20", "badge": "FRESH", "available": true },
+        { "id": "toast", "script": "tostada", "phonetic": "tostada", "glossEn": "Tomato toast", "glossFr": "Tartine tomate", "detail": "€3.00", "badge": "WARM", "available": true }
+      ]
+    },
+    "frictionEvent": {
+      "triggerAfterR1Count": 2,
+      "bannerText": "Out of whole milk - oat milk available",
+      "propMutation": { "itemId": "coffee", "badge": "OAT MILK ONLY", "available": true },
+      "verbalCue": "Lucia realizes out loud that whole milk just ran out and offers oat milk instead, asking how you want your coffee."
+    }
+  },
+  {
+    "id": "es_ep02_tapas_bill",
+    "languageCode": "es-ES",
+    "orderIndex": 2,
+    "title": "Tapas Terrace Bill",
+    "npcName": "Mateo",
+    "settingSummary": "An evening tapas terrace in Seville. You wave Mateo over to ask for the check and settle up.",
+    "targetItemIds": ["es-ES:cuanto_es", "es-ES:la_cuenta", "es-ES:con_tarjeta", "es-ES:muchas_gracias"],
+    "prop": {
+      "type": "RECEIPT_CARD",
+      "title": "Terraza Mateo",
+      "subtitle": "Mesa 6",
+      "items": [
+        { "id": "tapas", "script": "la cuenta", "phonetic": "la cuenta", "glossEn": "Tapas & drinks", "glossFr": "Tapas et boissons", "detail": "€18.50", "badge": "2 ITEMS", "available": true },
+        { "id": "card", "script": "con tarjeta", "phonetic": "con tarjeta", "glossEn": "Card payment", "glossFr": "Paiement carte", "detail": "Contactless", "badge": "READY", "available": true }
+      ]
+    },
+    "frictionEvent": {
+      "triggerAfterR1Count": 2,
+      "bannerText": "Extra olive plate added by mistake (+€4)",
+      "propMutation": { "itemId": "tapas", "badge": "CHECK €22.50", "available": true, "detailOverride": "€22.50" },
+      "verbalCue": "Mateo reads out €22.50 because another table's olives landed on the slip. Explain it naturally so the learner checks the total and asks to pay by card."
+    }
+  }
+]

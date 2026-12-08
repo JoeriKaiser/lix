@@ -1,0 +1,130 @@
+package com.lix.app.pedagogy
+
+import com.lix.app.domain.model.BridgeLanguage
+import com.lix.app.domain.model.SkillItem
+import com.lix.app.domain.model.TargetLanguage
+import com.lix.app.phonetics.MandarinPhoneticsEngine
+
+sealed interface Tier1Match {
+    data object Exact : Tier1Match
+    data class PartialOmission(val missingPart: String) : Tier1Match
+    data object Ambiguous : Tier1Match
+}
+
+/**
+ * Deterministic Tier 1 spoken-turn matcher, meta/help turn classifier, and known-item L1-slip
+ * detector used by [PedagogicalDirector] at zero latency and zero API cost.
+ */
+class TargetTurnMatcher(
+    private val phonetics: MandarinPhoneticsEngine,
+) {
+    fun evaluateTargetMatch(
+        transcript: String,
+        target: SkillItem,
+        language: TargetLanguage,
+    ): Tier1Match {
+        if (matchesTarget(transcript, target, language)) return Tier1Match.Exact
+
+        if (language == TargetLanguage.MANDARIN) {
+            val expectedHanzi = phonetics.extractHanziOnly(target.targetScript)
+            val spokenHanzi = phonetics.extractHanziOnly(transcript)
+            if (expectedHanzi.length >= 3 && spokenHanzi.length in (expectedHanzi.length - 1)..expectedHanzi.length) {
+                val missingChars = expectedHanzi.filter { it !in spokenHanzi }
+                val sharedChars = expectedHanzi.count { it in spokenHanzi }
+                if (missingChars.isNotEmpty() && sharedChars >= expectedHanzi.length - 1) {
+                    return Tier1Match.PartialOmission(missingChars)
+                }
+            }
+        }
+        return Tier1Match.Ambiguous
+    }
+
+    fun matchesTarget(
+        transcript: String,
+        target: SkillItem,
+        language: TargetLanguage,
+    ): Boolean {
+        if (language == TargetLanguage.MANDARIN) {
+            val expectedHanzi = phonetics.extractHanziOnly(target.targetScript)
+            val spokenHanzi = phonetics.extractHanziOnly(transcript)
+            if (expectedHanzi.isNotEmpty() && spokenHanzi.contains(expectedHanzi)) return true
+
+            val expectedPinyin = MandarinPhoneticsEngine.stripToneMarks(target.phonetic)
+                .lowercase().replace(Regex("[^a-z]"), "")
+            val spokenPinyin = phonetics.toTonelessPinyin(transcript).replace(Regex("[^a-z]"), "")
+                .ifEmpty { MandarinPhoneticsEngine.stripToneMarks(transcript).lowercase().replace(Regex("[^a-z]"), "") }
+            if (expectedPinyin.length >= 3 && spokenPinyin.contains(expectedPinyin)) return true
+            return false
+        }
+
+        val normTarget = target.targetScript.lowercase().replace(Regex("[\\p{Punct}\\s]+"), "")
+        val normSpoken = transcript.lowercase().replace(Regex("[\\p{Punct}\\s]+"), "")
+        val normPhonetic = target.phonetic.lowercase().replace(Regex("[\\p{Punct}\\s]+"), "")
+        return (normTarget.isNotEmpty() && normSpoken.contains(normTarget)) ||
+            (normPhonetic.length >= 3 && normSpoken.contains(normPhonetic))
+    }
+
+    fun isMetaOrHelpTurn(
+        transcript: String,
+        language: TargetLanguage,
+    ): Boolean {
+        if (language == TargetLanguage.MANDARIN && phonetics.containsHanzi(transcript)) {
+            return false
+        }
+        val lower = transcript.lowercase().trim()
+        if (lower.endsWith("?")) return true
+        return META_HELP_PATTERNS.any { pattern -> lower.contains(pattern) }
+    }
+
+    /**
+     * Detects when the learner slips into [bridge] for an already-practiced item, including
+     * code-switched turns (e.g. "我要 coffee" or "我要咖啡, thanks") where another target phrase
+     * is present in the same utterance.
+     */
+    fun detectKnownL1Slip(
+        transcript: String,
+        practicedItems: List<SkillItem>,
+        language: TargetLanguage,
+        bridge: BridgeLanguage,
+    ): SkillItem? {
+        val lower = transcript.lowercase()
+        for (item in practicedItems.distinctBy { it.id }) {
+            if (matchesTarget(transcript, item, language)) continue
+            val gloss = item.glossFor(bridge).lowercase().trim()
+            val keywords = buildList {
+                add(gloss)
+                if (gloss == "thank you") add("thanks")
+                if (gloss == "sorry") add("excuse me")
+            }
+            for (kw in keywords) {
+                if (kw.length >= 4 && Regex("\\b${Regex.escape(kw)}\\b").containsMatchIn(lower)) {
+                    return item
+                }
+            }
+        }
+        return null
+    }
+
+    companion object {
+        private val META_HELP_PATTERNS = listOf(
+            "no idea",
+            "don't remember",
+            "do not remember",
+            "forgot",
+            "forget",
+            "don't know",
+            "do not know",
+            "what do you mean",
+            "what words",
+            "what phrases",
+            "can you repeat",
+            "say that again",
+            "slower",
+            "help me",
+            "remind me",
+            "je ne sais pas",
+            "je ne me souviens",
+            "répète",
+        )
+    }
+}

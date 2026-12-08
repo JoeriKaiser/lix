@@ -8,7 +8,14 @@ import sys
 import tempfile
 
 
-def compute_tutor_l2_stats(lang: str, transcript_rows: list[tuple[int, str, str]]) -> str | None:
+STAGE0_BACKCHANNEL_HANZI = set("好的对是没问题吧吗呢了这那一二三四五六七八九十块元茶请给有很")
+
+
+def compute_tutor_l2_stats(
+    lang: str,
+    transcript_rows: list[tuple[int, str, str]],
+    known_scripts: list[str],
+) -> str | None:
     tutor_turns = [txt for _, spk, txt in transcript_rows if spk == "TUTOR"]
     if not tutor_turns:
         return None
@@ -19,10 +26,20 @@ def compute_tutor_l2_stats(lang: str, transcript_rows: list[tuple[int, str, str]
     else:
         return None
     turns_with_l2 = sum(1 for t in tutor_turns if pattern.search(t))
-    total_l2_chars = sum(len(pattern.findall(t)) for t in tutor_turns)
+    all_l2_chars = [ch for t in tutor_turns for ch in pattern.findall(t)]
+    total_l2_chars = len(all_l2_chars)
     pct = (turns_with_l2 / len(tutor_turns)) * 100.0
     warn = "  [WARN: below Stage 0 L2 floor]" if pct < 50.0 else ""
-    return f"{turns_with_l2}/{len(tutor_turns)} turns ({pct:.0f}%, {total_l2_chars} chars){warn}"
+
+    vocab_suffix = ""
+    if lang == "zh-CN" and total_l2_chars > 0:
+        known_hanzi = STAGE0_BACKCHANNEL_HANZI | {ch for s in known_scripts for ch in pattern.findall(s)}
+        in_vocab = sum(1 for ch in all_l2_chars if ch in known_hanzi)
+        in_vocab_pct = (in_vocab / total_l2_chars) * 100.0
+        vocab_warn = " [WARN: untaught overflow]" if in_vocab_pct < 70.0 else ""
+        vocab_suffix = f" | {in_vocab_pct:.0f}% known-vocab{vocab_warn}"
+
+    return f"{turns_with_l2}/{len(tutor_turns)} turns ({pct:.0f}%, {total_l2_chars} chars{vocab_suffix}){warn}"
 
 
 def adb(args: list[str], binary: bool = False):
@@ -71,7 +88,14 @@ def main() -> int:
             (sid,),
         ).fetchall()
 
-        l2_stats = compute_tutor_l2_stats(lang, transcript_rows)
+        known_scripts = [
+            r[0]
+            for r in conn.execute(
+                "SELECT target_script FROM skill_items WHERE language_code = ? AND mastery_stage != 'NEW'",
+                (lang,),
+            ).fetchall()
+        ]
+        l2_stats = compute_tutor_l2_stats(lang, transcript_rows, known_scripts)
         if l2_stats:
             print(f"  Tutor L2 presence: {l2_stats}")
 

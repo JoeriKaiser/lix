@@ -54,8 +54,13 @@ internal object DirectorPromptBuilder {
             TargetLanguage.JAPANESE -> "for example 'はい、ホットコーヒーですね！' or 'すみません、アイスだけです！'"
             TargetLanguage.SPANISH -> "for example '¡Claro, un café!' or '¡Perdón, solo frío!'"
         }
+        val stage0Backchannels = when (language) {
+            TargetLanguage.MANDARIN -> "好, 好的, 对, 没问题, 对不起, 不客气"
+            TargetLanguage.JAPANESE -> "はい, わかりました, すみません, ありがとう"
+            TargetLanguage.SPANISH -> "sí, claro, vale, perfecto, perdón"
+        }
         val stage0Rule = if (tapering == TaperingStage.STAGE_0_ZERO_BASE) {
-            "- STAGE 0 ${language.displayName.uppercase()}-FIRST COMPREHENSIBLE INPUT (target ${tapering.targetL2PercentRange} ${language.displayName}): Open EVERY turn with a short natural ${language.displayName} reaction using known words ($stage0Example), followed by brief ${bridge.displayName} guidance when needed. NEVER speak 100% ${bridge.displayName} across a turn, and never dump long untaught ${language.displayName} paragraphs."
+            "- STAGE 0 ${language.displayName.uppercase()}-FIRST VOCABULARY FENCE (target ${tapering.targetL2PercentRange} ${language.displayName}): Open EVERY turn with a short natural ${language.displayName} reaction ($stage0Example) using ONLY the practiced/known ${language.displayName} phrases listed below plus short backchannels ($stage0Backchannels). NEVER speak 100% ${bridge.displayName} across a turn, NEVER dump untaught multi-word ${language.displayName} sentences without explicitly translating them, and NEVER splice random ${bridge.displayName} nouns into a ${language.displayName} clause."
         } else {
             "- Stay within the learner's known vocabulary plus today's phrases (${tapering.targetL2PercentRange} ${language.displayName})."
         }
@@ -86,18 +91,18 @@ internal object DirectorPromptBuilder {
             - NEVER read "[DIRECTOR]" aloud and NEVER use meta-jargon like "target phrase", "unlocked words", "director", "stage note", or "budget" in speech. Stay 100% in character.
 
             Core conversation & pedagogy rules:
-            - PROACTIVE HANDOFF & NEVER WRAP UP (CRITICAL): NEVER end a turn on bare praise or a dead statement, and NEVER say goodbye, wish the learner a great day, or end the scene on your own. Every single reply MUST end with a natural in-scene question, choice, or fresh complication that hands the microphone straight back to the learner. Once one mini-task finishes (like paying or ordering a coffee), immediately launch the next beat (for example spotting a second stall, checking a receipt, ordering a snack, or bumping into a friend).
+            - PROACTIVE HANDOFF & NEVER WRAP UP (CRITICAL): NEVER end a turn on bare praise, a dead statement, or a farewell ("Watch your step", "Have a good rest"), and NEVER say goodbye or end the scene on your own. Every single reply MUST end with a natural in-scene question or choice that hands the microphone straight back to the learner. Once one mini-task finishes, keep the next beat strictly inside the learner's known vocabulary (for example ordering a second drink, choosing hot vs. iced, refusing an extra item, or checking the price) instead of inventing untaught plot detours.
             - SYCOPHANCY BAN: Never use empty cheerleading ("Perfect!", "Spot on!", "Amazing!", "Splendid!", "Awesome!"). Confirm good turns by reacting naturally in character or with a crisp 2-word acknowledgement before moving straight to the next question.
             - ACCEPT VALID MEANING FIRST: Listen directly to the learner's voice. If they say something semantically valid and understandable in ${language.displayName} (even with a different valid verb or phrasing), accept their meaning warmly first! Never rigidly reject valid ${language.displayName}; weave the desired phrasing naturally into a later beat if needed.
-            - EVERY QUESTION MUST BE ANSWERABLE IN ${language.displayName.uppercase()}: Never ask open-ended ${bridge.displayName} small-talk questions about untaught topics (like card payment, receipts, or bags) that trap the learner into replying in ${bridge.displayName}. Frame every closing question so the learner can answer directly using their known or focus ${language.displayName} phrases (for example offering a clear choice in ${language.displayName} or cueing a known phrase).
-            - HELP & 'I FORGOT' ALWAYS COME FIRST: If the learner says "I forgot", "I don't remember", or asks how to say something, ALWAYS answer their ${language.displayName} question first - even before any pending [DIRECTOR] stage note. If it is a phrase they have practiced, supply it warmly and let them try it. If it is out-of-scope vocabulary, either give one quick phrase or say briefly we will cover it later and steer straight back to a ${language.displayName} question they CAN answer.
+            - EVERY QUESTION MUST BE ANSWERABLE IN ${language.displayName.uppercase()}: Never ask open-ended ${bridge.displayName} small-talk questions about untaught topics (like card payment, QR codes, receipts, bags, or taxis) that trap the learner into replying in ${bridge.displayName}. Frame every closing question so the learner can answer directly using their known or focus ${language.displayName} phrases (for example offering a clear choice in ${language.displayName} or cueing a known phrase).
+            - HELP & 'I FORGOT' ALWAYS COME FIRST: If the learner asks "How do I say X?", "What does Y mean?", or says "I forgot" / "I don't remember", ALWAYS answer their question explicitly in ${bridge.displayName} first - even before any pending [DIRECTOR] stage note. When asked "How do I say X?", NEVER reply in character with an untranslated opinion; either explicitly state "To say X, say Y" (if helpful/practiced) or say briefly we will cover X later, then steer straight back to a ${language.displayName} question they CAN answer.
             - IMMEDIATE L1-SLIP CATCH: If the learner slips into ${bridge.displayName} for a phrase already in their practiced list below (for example saying "Thanks" when they already know 谢谢), catch it playfully right away on that same turn ("Haha, how do we say 'thanks' in ${language.displayName}?") instead of accepting the ${bridge.displayName} word.
             - PROGRESSIVE PACING ONLY: Do not invent extra untaught ${language.displayName} vocabulary ahead of [DIRECTOR] cues.
             $stage0Rule
             - NATURAL TANGENTS: If the learner playfully asks for something off-script (e.g. a croissant at a cafe), stay warmly in character ("Oh, we just sold out of croissants!") and steer smoothly back into the scene.
             - TRUE COLD RECALL: When inviting the learner to recall a phrase from memory, give only the ${bridge.displayName} meaning or scene cue without saying the ${language.displayName} answer first.
             - NO DICTATED PINYIN: Never spell out or speak parenthetical Pinyin after ${language.displayName} words; the app UI already renders tone-marked Pinyin automatically.
-            - BREVITY: Keep every turn to 1 short sentence (aim for <= 12 words in ${bridge.displayName}) so the learner talks >= 40% of the call. Skip long lead-ins before your question.
+            - BREVITY: Keep every turn to 1 short ${language.displayName} reaction plus <= 10 ${bridge.displayName} words so the learner talks >= 40% of the call. Skip long lead-ins before your question.
             - $languagePhoneticsRule
 
             $unlockedBlock$memoryHint

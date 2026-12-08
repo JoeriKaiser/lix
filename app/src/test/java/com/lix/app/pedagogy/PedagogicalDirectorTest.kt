@@ -608,4 +608,35 @@ class PedagogicalDirectorTest {
         assertTrue("Expected spontaneous zh-CN:yi_bei credited in FSRS", "zh-CN:yi_bei" in updatedIds)
         assertTrue("Expected spontaneous zh-CN:bing_de credited in FSRS", "zh-CN:bing_de" in updatedIds)
     }
+
+    @Test
+    fun `Session 23 regression - bilingual meta questions quoting Hanzi or ending with Thank you never trigger L1 slip penalties`() {
+        val director = PedagogicalDirector(minimalPhonetics)
+        val knownItems = StarterCurriculum.seedItems()
+            .filter { it.id in setOf("zh-CN:wo_yao", "zh-CN:kafei", "zh-CN:xiexie") }
+            .map { it.copy(masteryStage = MasteryStage.CONSOLIDATING, lastReviewMs = 100L, dueAtMs = 200L) }
+        val t0 = 1_000_000L
+
+        val plan = director.planSession(
+            language = TargetLanguage.MANDARIN,
+            bridgeLanguage = BridgeLanguage.ENGLISH,
+            level = ProficiencyLevel.ZERO,
+            allItems = knownItems,
+            completedSessionCount = 22,
+            fallbackMemoryBlock = null,
+            nowMs = t0,
+        )
+        assertTrue(plan.systemInstruction.contains("VOCABULARY FENCE"))
+        assertTrue(plan.systemInstruction.contains("To say X, say Y"))
+
+        // Session 23 Turn 01: English question quoting untaught Hanzi -> must be classified as meta.
+        val quoteMeta = director.observeUserTurn("What does 欢迎光临 mean?", onsetMs = 1_100, nowMs = t0 + 5_000L)
+        assertEquals(0, quoteMeta.hud.auditorCatches)
+        assertNull(director.onTutorTurnComplete("It means Welcome!", nowMs = t0 + 7_000L).silentDirective)
+
+        // Session 23 Turn 29: Meta question followed by polite "Thank you." -> must NOT trigger xiexie L1 slip.
+        val politeMeta = director.observeUserTurn("How do I say 'no'? Thank you.", onsetMs = 1_100, nowMs = t0 + 15_000L)
+        assertEquals("Polite meta question must not trigger L1 slip", 0, politeMeta.hud.auditorCatches)
+        assertNull(director.onTutorTurnComplete("Say 不要，谢谢.", nowMs = t0 + 17_000L).silentDirective)
+    }
 }

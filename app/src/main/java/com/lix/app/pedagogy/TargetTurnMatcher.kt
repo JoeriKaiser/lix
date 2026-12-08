@@ -90,11 +90,20 @@ class TargetTurnMatcher(
         transcript: String,
         language: TargetLanguage,
     ): Boolean {
+        val lower = transcript.lowercase().trim()
+        if (lower.isEmpty()) return false
+
+        val latinWordCount = LATIN_WORD_REGEX.findAll(lower).count()
+        // Explicit bridge-language help/translation questions (e.g. "What does 欢迎光临 mean?"
+        // or "How do I say 'no'? Thank you.") are meta even when quoting a target-script word
+        // or followed by a polite closing sentence.
+        if (latinWordCount >= 2 && META_HELP_PATTERNS.any { pattern -> lower.contains(pattern) }) {
+            return true
+        }
         if (language == TargetLanguage.MANDARIN && phonetics.containsHanzi(transcript)) {
             return false
         }
-        val lower = transcript.lowercase().trim()
-        if (lower.endsWith("?")) return true
+        if (lower.contains('?')) return true
         return META_HELP_PATTERNS.any { pattern -> lower.contains(pattern) }
     }
 
@@ -128,7 +137,16 @@ class TargetTurnMatcher(
     }
 
     companion object {
+        private val LATIN_WORD_REGEX = Regex("[a-zA-Z\\u00C0-\\u024F']+")
         private val META_HELP_PATTERNS = listOf(
+            "how do i say",
+            "how do you say",
+            "how to say",
+            "what does",
+            "what is that",
+            "comment dit-on",
+            "comment on dit",
+            "que veut dire",
             "no idea",
             "don't remember",
             "do not remember",

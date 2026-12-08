@@ -1,10 +1,28 @@
 #!/usr/bin/env python3
 """Pulls lix_sessions.db and recent logcat from a connected adb device and prints a call scorecard."""
 
+import re
 import sqlite3
 import subprocess
 import sys
 import tempfile
+
+
+def compute_tutor_l2_stats(lang: str, transcript_rows: list[tuple[int, str, str]]) -> str | None:
+    tutor_turns = [txt for _, spk, txt in transcript_rows if spk == "TUTOR"]
+    if not tutor_turns:
+        return None
+    if lang == "zh-CN":
+        pattern = re.compile(r"[\u4e00-\u9fff]")
+    elif lang == "ja-JP":
+        pattern = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
+    else:
+        return None
+    turns_with_l2 = sum(1 for t in tutor_turns if pattern.search(t))
+    total_l2_chars = sum(len(pattern.findall(t)) for t in tutor_turns)
+    pct = (turns_with_l2 / len(tutor_turns)) * 100.0
+    warn = "  [WARN: below Stage 0 L2 floor]" if pct < 50.0 else ""
+    return f"{turns_with_l2}/{len(tutor_turns)} turns ({pct:.0f}%, {total_l2_chars} chars){warn}"
 
 
 def adb(args: list[str], binary: bool = False):
@@ -48,6 +66,15 @@ def main() -> int:
         else:
             print("  (No v3 scorecard saved for this session)")
 
+        transcript_rows = conn.execute(
+            "SELECT seq, speaker, text FROM transcript_entries WHERE session_id = ? ORDER BY seq",
+            (sid,),
+        ).fetchall()
+
+        l2_stats = compute_tutor_l2_stats(lang, transcript_rows)
+        if l2_stats:
+            print(f"  Tutor L2 presence: {l2_stats}")
+
         skills = conn.execute(
             "SELECT mastery_stage, COUNT(*) FROM skill_items WHERE language_code = ? GROUP BY mastery_stage",
             (lang,),
@@ -59,10 +86,7 @@ def main() -> int:
             print(notes)
 
         print("\n=== TRANSCRIPT ===")
-        for seq, spk, txt in conn.execute(
-            "SELECT seq, speaker, text FROM transcript_entries WHERE session_id = ? ORDER BY seq",
-            (sid,),
-        ):
+        for seq, spk, txt in transcript_rows:
             print(f"  [{seq:02d}] {spk:6s}: {txt}")
 
     try:

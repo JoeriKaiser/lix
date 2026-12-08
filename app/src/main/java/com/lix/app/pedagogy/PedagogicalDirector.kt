@@ -145,6 +145,7 @@ class PedagogicalDirector(
     private var newItemBudget: Int = 4
 
     private val trackedItems = mutableListOf<TrackedItem>()
+    private val spontaneousKnownCredited = linkedMapOf<String, TrackedItem>()
     private var allKnownItems: List<SkillItem> = emptyList()
     private var activeItemId: String? = null
 
@@ -296,6 +297,13 @@ class PedagogicalDirector(
             }
         }
 
+        val alsoKnownSkills = nonNewItems
+            .filter { item ->
+                selectedReviews.none { it.id == item.id } && selectedNew.none { it.id == item.id }
+            }
+            .sortedByDescending { it.lastReviewMs }
+            .take(MAX_ALSO_KNOWN_PROMPT_ITEMS)
+
         val systemInstruction = DirectorPromptBuilder.buildActorSystemInstruction(
             language = language,
             bridge = bridgeLanguage,
@@ -305,6 +313,7 @@ class PedagogicalDirector(
             isFluency = fluencyDue,
             reviews = selectedReviews,
             initiallyUnlockedNew = initialNewRevealed,
+            alsoKnownSkills = alsoKnownSkills,
             fallbackMemoryBlock = fallbackMemoryBlock,
             episode = episode,
         )
@@ -495,6 +504,7 @@ class PedagogicalDirector(
                             recordSuccess(other, primedOther, onsetMs, nowMs)
                         }
                     }
+                creditSpontaneousKnownReuse(cleanedTranscript, lastTutorTranscript, onsetMs, nowMs)
                 UserTurnObservation(
                     evaluatedItem = active.skill,
                     hadErrorOrRetry = false,
@@ -582,6 +592,7 @@ class PedagogicalDirector(
                             matcher.matchesTarget(lastTutorTranscript, matched.skill, activeLanguage)
                         recordSuccess(matched, primedOther, onsetMs, nowMs)
                     }
+                    creditSpontaneousKnownReuse(cleanedTranscript, lastTutorTranscript, onsetMs, nowMs)
                     val primary = otherMatches.first()
                     val isSingleIsolated = otherMatches.size == 1 &&
                         matcher.isIsolatedPhraseMatch(cleanedTranscript, primary.skill, activeLanguage)
@@ -592,12 +603,30 @@ class PedagogicalDirector(
                         hud = currentHud(),
                     )
                 } else {
-                    onTelemetry("[observe] conversational active=${active.skill.id}")
-                    UserTurnObservation(
-                        evaluatedItem = null,
-                        hadErrorOrRetry = false,
-                        hud = currentHud(),
+                    val spontaneousMatches = creditSpontaneousKnownReuse(
+                        cleanedTranscript = cleanedTranscript,
+                        lastTutorTranscript = lastTutorTranscript,
+                        onsetMs = onsetMs,
+                        nowMs = nowMs,
                     )
+                    if (spontaneousMatches.isNotEmpty()) {
+                        val primary = spontaneousMatches.first()
+                        val isSingleIsolated = spontaneousMatches.size == 1 &&
+                            matcher.isIsolatedPhraseMatch(cleanedTranscript, primary, activeLanguage)
+                        UserTurnObservation(
+                            evaluatedItem = primary,
+                            hadErrorOrRetry = false,
+                            isContourComparable = isSingleIsolated,
+                            hud = currentHud(),
+                        )
+                    } else {
+                        onTelemetry("[observe] conversational active=${active.skill.id}")
+                        UserTurnObservation(
+                            evaluatedItem = null,
+                            hadErrorOrRetry = false,
+                            hud = currentHud(),
+                        )
+                    }
                 }
             }
         }
@@ -707,7 +736,7 @@ class PedagogicalDirector(
         }
 
         val stage0Guard = if (taperingStage == TaperingStage.STAGE_0_ZERO_BASE) {
-            " Keep narration and questions in ${activeBridge.displayName}, using only practiced ${activeLanguage.displayName} words."
+            " Open with a short natural ${activeLanguage.displayName} reaction using known words, and make sure your closing question is answerable in ${activeLanguage.displayName}."
         } else {
             ""
         }
@@ -811,7 +840,7 @@ class PedagogicalDirector(
         val summaries = mutableListOf<SkillUpdateSummary>()
         var crossSessionWins = 0
 
-        for (tracked in trackedItems) {
+        for (tracked in trackedItems + spontaneousKnownCredited.values) {
             if (tracked.stage == InCallItemStage.PENDING || !tracked.attemptedInCall) continue
             val passed = !tracked.hadFailure || tracked.coldRecallPassedInCall
             val grade = SpokenFsrsScheduler.inferGrade(
@@ -874,6 +903,38 @@ class PedagogicalDirector(
             crossSessionColdWins = crossSessionWins,
             repairedErrors = repairedErrors,
         )
+    }
+
+    private fun creditSpontaneousKnownReuse(
+        cleanedTranscript: String,
+        lastTutorTranscript: String,
+        onsetMs: Int,
+        nowMs: Long,
+    ): List<SkillItem> {
+        val trackedIds = trackedItems.mapTo(HashSet()) { it.skill.id }
+        val matchedKnown = allKnownItems.filter { skill ->
+            skill.masteryStage != MasteryStage.NEW &&
+                skill.id !in trackedIds &&
+                matcher.matchesTarget(cleanedTranscript, skill, activeLanguage)
+        }
+        if (matchedKnown.isEmpty()) return emptyList()
+
+        for (skill in matchedKnown) {
+            val tracked = spontaneousKnownCredited.getOrPut(skill.id) {
+                TrackedItem(
+                    skill = skill,
+                    isReview = true,
+                    stage = InCallItemStage.R1_DELAYED,
+                    introducedAtMs = nowMs - 120_000L,
+                    lastPracticedAtMs = skill.lastReviewMs,
+                )
+            }
+            val primed = lastTutorTranscript.isNotBlank() &&
+                matcher.matchesTarget(lastTutorTranscript, skill, activeLanguage)
+            recordSuccess(tracked, primed, onsetMs, nowMs)
+            onTelemetry("[observe] spontaneous item=${skill.id} primed=$primed cold=$coldRecallsPassed")
+        }
+        return matchedKnown
     }
 
     private fun recordSuccess(
@@ -1079,6 +1140,7 @@ class PedagogicalDirector(
 
     private fun resetCounters() {
         trackedItems.clear()
+        spontaneousKnownCredited.clear()
         activeEpisode = null
         liveProp = null
         activeItemId = null
@@ -1110,5 +1172,6 @@ class PedagogicalDirector(
         private const val CROSS_SESSION_MIN_GAP_MS = 16L * 3_600_000L
         private const val MAX_RETRIES_BEFORE_RECAST = 2
         private const val MAX_TIER2_AUDITS_PER_SESSION = 8
+        private const val MAX_ALSO_KNOWN_PROMPT_ITEMS = 20
     }
 }

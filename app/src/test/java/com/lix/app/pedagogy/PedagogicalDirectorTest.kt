@@ -542,4 +542,70 @@ class PedagogicalDirectorTest {
         )
         assertTrue("Isolated 4-character match should be contour-comparable", isolatedOutcome.isContourComparable)
     }
+
+    @Test
+    fun `Session 22 regression - includes also-known skills in Mandarin-first prompt and credits spontaneous known reuse without hijacking episode`() {
+        val phonetics = MandarinPhoneticsEngine(
+            mapOf(
+                "我要" to "wo3 yao4",
+                "咖啡" to "ka1 fei1",
+                "热的" to "re4 de5",
+                "不要" to "bu4 yao4",
+                "一杯" to "yi1 bei1",
+                "冰的" to "bing1 de5",
+            ),
+        )
+        val episodesFile = File("src/main/assets/episodes/zh-CN.json")
+        val ep01 = AssetEpisodeCatalog.parseEpisodesJson(episodesFile.readText())
+            .first { it.id == "zh_ep01_cafe_order" }
+
+        val t0 = 100_000_000L
+        val allSkills = StarterCurriculum.seedItems()
+            .filter { it.languageCode == "zh-CN" }
+            .map { skill ->
+                when (skill.id) {
+                    "zh-CN:wo_yao", "zh-CN:kafei", "zh-CN:re_de", "zh-CN:bu_yao",
+                    "zh-CN:yi_bei", "zh-CN:bing_de",
+                    -> skill.copy(masteryStage = MasteryStage.LEARNING, lastReviewMs = t0 - 86_400_000L, dueAtMs = t0 - 1_000L)
+                    else -> skill
+                }
+            }
+
+        val director = PedagogicalDirector(phonetics)
+        val plan = director.planSession(
+            language = TargetLanguage.MANDARIN,
+            bridgeLanguage = BridgeLanguage.ENGLISH,
+            level = ProficiencyLevel.ZERO,
+            allItems = allSkills,
+            completedSessionCount = 21,
+            fallbackMemoryBlock = null,
+            nowMs = t0,
+            episode = ep01,
+        )
+
+        // Episode 1 keeps focus strictly on its 4 targets, while sharing also-known phrases in the prompt.
+        assertEquals(ep01.targetItemIds, plan.dueReviewItems.map { it.id })
+        assertTrue(plan.systemInstruction.contains("一杯"))
+        assertTrue(plan.systemInstruction.contains("冰的"))
+        assertTrue(plan.systemInstruction.contains("EVERY QUESTION MUST BE ANSWERABLE"))
+        assertTrue(plan.systemInstruction.contains("HELP & 'I FORGOT' ALWAYS COME FIRST"))
+        assertTrue(plan.systemInstruction.contains("NEVER speak 100% English"))
+
+        // Spontaneously speaking "一杯冰的" during Episode 1 credits both known skills in coldRecalls & FSRS.
+        val obs = director.observeUserTurn(
+            userTranscript = "一杯冰的。",
+            lastTutorTranscript = "对不起，今天只有冰的！",
+            onsetMs = 1_100,
+            nowMs = t0 + 20_000L,
+        )
+        assertEquals(0, obs.hud.auditorCatches)
+        assertNotNull(obs.evaluatedItem)
+        // 冰的 was primed in tutor transcript, 一杯 was unprimed -> 1 honest cold recall.
+        assertEquals(1, obs.hud.coldRecallsPassed)
+
+        val report = director.finishSession(sessionId = 22L, nowMs = t0 + 60_000L)
+        val updatedIds = report.updatedSkillItems.map { it.id }.toSet()
+        assertTrue("Expected spontaneous zh-CN:yi_bei credited in FSRS", "zh-CN:yi_bei" in updatedIds)
+        assertTrue("Expected spontaneous zh-CN:bing_de credited in FSRS", "zh-CN:bing_de" in updatedIds)
+    }
 }

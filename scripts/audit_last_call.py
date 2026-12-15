@@ -1,162 +1,343 @@
 #!/usr/bin/env python3
-"""Pulls lix_sessions.db and recent logcat from a connected adb device and prints a call scorecard."""
+"""Read the most recent saved Lix call and its logcat events from a connected device."""
 
 import re
 import sqlite3
 import subprocess
-import sys
 import tempfile
+from collections import Counter
+from contextlib import closing
+from typing import NamedTuple
 
 
-STAGE0_BACKCHANNEL_HANZI = set("好的对是没问题吧吗呢了这那一二三四五六七八九十块元茶请给有很")
+UNAVAILABLE = "unavailable"
+LOG_TAGS = ("LixCall", "LixDirector", "ReplayFix", "GeminiLiveTransport", "GeminiTurnAuditor",
+            "Choreographer", "AudioTrack")
+# adb logcat -v threadtime: date, time, PID, TID, priority, tag and message.
+LOG_LINE = re.compile(r"^\s*\S+\s+\S+\s+([0-9]+)\s+[0-9]+\s+[VDIWEF]\s+(\w+)\s*:\s*(.*)$")
+LOG_VALUE = re.compile(r"[A-Za-z0-9_.+-]+(?:[/:][A-Za-z0-9_.-]+)?")
+CALL_BOUNDARIES = ("start", "end")
+TIMING_FIELDS = (
+    "entry", "serverOnsetMs", "localOnsetMs", "gradedOnsetMs", "reason", "localReason", "route",
+)
+TIMING_STATUS_FIELDS = ("source", "reason", "gate", "overlaps", "muted", "focus", "reconnects", "interrupted")
+REPLAY_FIELDS = (
+    "session", "item", "attempt", "outcome", "match", "voice", "cal", "shapeErr", "regShift",
+    "userClips", "nativeClips", "userVoiced", "nativeVoiced", "spanFloor", "reason", "heightReason",
+)
+REPLAY_OUTCOMES = ("INSUFFICIENT", "SHAPE_MISMATCH", "SHAPE_ONLY", "HEIGHT_DIFFERENCE", "AGREEMENT")
 
 
-def compute_tutor_l2_stats(
-    lang: str,
-    transcript_rows: list[tuple[int, str, str]],
-    known_scripts: list[str],
-) -> str | None:
-    tutor_turns = [txt for _, spk, txt in transcript_rows if spk == "TUTOR"]
-    if not tutor_turns:
-        return None
-    if lang == "zh-CN":
-        pattern = re.compile(r"[\u4e00-\u9fff]")
-    elif lang == "ja-JP":
-        pattern = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
+class Event(NamedTuple):
+    pid: str
+    tag: str
+    message: str
+
+
+def fields(message: str) -> dict[str, str]:
+    values = {}
+    for part in message.split():
+        key, sep, value = part.partition("=")
+        if sep and LOG_VALUE.fullmatch(value):
+            values.setdefault(key, value)
+    return values
+
+
+def render_fields(values: dict[str, str], keys: tuple[str, ...]) -> str:
+    # Historical messages can contain speech, request payloads or exception text.
+    # Only emit known fields, never echo a logcat line.
+    return " ".join(f"{key}={display(values[key])}" for key in keys if key in values)
+
+
+def count(value: str | None) -> int | None:
+    return int(value) if value is not None and value.isascii() and value.isdecimal() else None
+
+
+def display(value) -> str:
+    return UNAVAILABLE if value in (None, "na") else str(value)
+
+
+def print_scorecard(card: dict) -> None:
+    if not card:
+        print("  Scorecard: unavailable (no score saved for this session)")
+        return
+
+    version = card.get("scoring_version", 1)
+    legacy = version == 1
+    print(f"  Scoring version: {version}" + (" (legacy, not verified)" if legacy else ""))
+    print(f"  New items: {card['new_items_count']} / budget {display(card.get('max_new_items_budget'))}")
+    retrievals, intros = card["retrieval_turns"], card["intro_turns"]
+    if intros:
+        print(f"  Retrieval:Intro: {retrievals / intros:.1f}:1 ({retrievals} retrieval turns, {intros} introductions, target >= 3:1)")
     else:
-        return None
-    turns_with_l2 = sum(1 for t in tutor_turns if pattern.search(t))
-    all_l2_chars = [ch for t in tutor_turns for ch in pattern.findall(t)]
-    total_l2_chars = len(all_l2_chars)
-    pct = (turns_with_l2 / len(tutor_turns)) * 100.0
-    warn = "  [WARN: below Stage 0 L2 floor]" if pct < 50.0 else ""
-
-    vocab_suffix = ""
-    if lang == "zh-CN" and total_l2_chars > 0:
-        known_hanzi = STAGE0_BACKCHANNEL_HANZI | {ch for s in known_scripts for ch in pattern.findall(s)}
-        in_vocab = sum(1 for ch in all_l2_chars if ch in known_hanzi)
-        in_vocab_pct = (in_vocab / total_l2_chars) * 100.0
-        vocab_warn = " [WARN: untaught overflow]" if in_vocab_pct < 70.0 else ""
-        vocab_suffix = f" | {in_vocab_pct:.0f}% known-vocab{vocab_warn}"
-
-    return f"{turns_with_l2}/{len(tutor_turns)} turns ({pct:.0f}%, {total_l2_chars} chars{vocab_suffix}){warn}"
-
-
-def adb(args: list[str], binary: bool = False):
-    cmd = ["adb"] + args
-    return subprocess.check_output(cmd) if binary else subprocess.check_output(cmd, text=True)
+        print(f"  Retrieval turns: {retrievals} (no introductions)")
+    floor = card["user_floor_share"]
+    share = f"{floor:.0%}" if floor is not None and floor >= 0 else UNAVAILABLE
+    print(f"  Learner floor: {share}")
+    print(f"  Auditor catches: {card['auditor_catches']}")
+    onset = card["avg_onset_ms"]
+    print("  Average onset:", f"{onset} ms" if onset else UNAVAILABLE)
+    if legacy:
+        print(f"  Legacy cold recall count: {card['cold_recalls_passed']}")
+        print("  Independent targets, assistance, outside-plan reuse and cross-session wins: unavailable")
+    else:
+        print(f"  Independent targets: {display(card.get('independent_target_count'))} / planned {display(card.get('planned_target_count'))}")
+        print(f"  Assisted turns: {display(card.get('assisted_turns'))}")
+        print(f"  Outside-plan skills reused: {display(card.get('outside_plan_reuse_count'))}")
+        print(f"  Verified cold wins: {card['cold_recalls_passed']}")
+        print(f"  Cross-session wins: {display(card.get('cross_session_wins'))}")
 
 
-def main() -> int:
-    db_bytes = adb(["exec-out", "run-as com.lix.app cat databases/lix_sessions.db"], binary=True)
-    with tempfile.NamedTemporaryFile(suffix=".db") as f:
-        f.write(db_bytes)
-        f.flush()
-        conn = sqlite3.connect(f.name)
+def call_intervals(logcat: str, sid: int) -> tuple[list[Event], list[str]]:
+    """Use the saving process, not pidof: the app may have restarted since this call."""
+    events = [
+        Event(*match.groups()) for line in logcat.splitlines()
+        if (match := LOG_LINE.match(line)) and match[2] in LOG_TAGS
+    ]
+    session = str(sid)
+    for saved in range(len(events) - 1, -1, -1):
+        pid, tag, message = events[saved]
+        if tag != "LixCall" or not message.startswith("saved "):
+            continue
+        values = fields(message)
+        if values.get("session") == session and (token := values.get("call")):
+            break
+    else:
+        return [], []
 
-        session = conn.execute(
-            "SELECT id, language_code, level_id, (ended_at_ms - started_at_ms)/1000.0, annotated_summary "
-            "FROM sessions ORDER BY id DESC LIMIT 1"
-        ).fetchone()
-        if not session:
-            print("No saved sessions found.")
-            return 0
-
-        sid, lang, level, dur_s, notes = session
-        print(f"=== LIX CALL SCORECARD (Session #{sid} | {lang} | {level} | {dur_s:.1f}s) ===")
-
-        card = conn.execute(
-            "SELECT new_items_count, max_new_items_budget, retrieval_turns, intro_turns, "
-            "user_floor_share, auditor_catches, cold_recalls_passed, avg_onset_ms "
-            "FROM session_scorecards WHERE session_id = ?",
-            (sid,),
-        ).fetchone()
-        if card:
-            new_c, max_b, retr, intro, floor, catches, cold, onset = card
-            ratio = retr / intro if intro > 0 else float(retr)
-            print(f"  New items budget : {new_c}/{max_b}  (target <= {max_b})")
-            print(f"  Retrieval:Intro  : {ratio:.1f}:1 ({retr} retrieval / {intro} intro, target >= 3:1)")
-            print(f"  Learner floor    : {floor * 100:.0f}%  (target >= 40%)")
-            print(f"  Auditor catches  : {catches}")
-            print(f"  Cold recalls     : {cold}")
-            print(f"  Avg onset latency: {onset} ms")
+    # Saves can arrive after the next call starts. Find the matching end, then
+    # require the preceding boundary in this process to be the matching start.
+    start = end = None
+    later_call_started = False
+    for i in range(saved - 1, -1, -1):
+        event = events[i]
+        if event.pid != pid or event.tag != "LixCall":
+            continue
+        kind = event.message.partition(" ")[0]
+        if kind not in CALL_BOUNDARIES:
+            continue
+        matches = fields(event.message).get("call") == token
+        if end is None:
+            if kind == "end" and matches:
+                end = i
+            elif kind == "start":
+                if matches:
+                    break  # Only the start of this call is still in the log.
+                later_call_started = True
         else:
-            print("  (No v3 scorecard saved for this session)")
+            if kind == "start" and matches:
+                start = i
+            break
 
-        transcript_rows = conn.execute(
-            "SELECT seq, speaker, text FROM transcript_entries WHERE session_id = ? ORDER BY seq",
-            (sid,),
-        ).fetchall()
+    call = []
+    if start is not None and end is not None:
+        for i in range(start, end + 1):
+            event = events[i]
+            if event.pid != pid or event.tag == "ReplayFix":
+                continue
+            if event.tag == "LixCall" and fields(event.message).get("call") != token:
+                continue
+            call.append(event)
+        # Speech totals wait for playback shutdown and can arrive after the end
+        # marker. Only accept this keyed event outside the live interval.
+        for i in range(end + 1, saved):
+            event = events[i]
+            if event.pid == pid and event.tag == "LixCall" and event.message.startswith("totals "):
+                if fields(event.message).get("call") == token:
+                    call.append(event)
 
-        known_scripts = [
-            r[0]
-            for r in conn.execute(
-                "SELECT target_script FROM skill_items WHERE language_code = ? AND mastery_stage != 'NEW'",
-                (lang,),
-            ).fetchall()
-        ]
-        l2_stats = compute_tutor_l2_stats(lang, transcript_rows, known_scripts)
-        if l2_stats:
-            print(f"  Tutor L2 presence: {l2_stats}")
+    replay = []
+    if not later_call_started:
+        for i in range(saved + 1, len(events)):
+            event = events[i]
+            if event.pid != pid:
+                continue
+            if event.tag == "LixCall" and event.message.startswith("start "):
+                break
+            if event.tag == "ReplayFix" and event.message.startswith(("[initial] ", "[retry] ")):
+                if fields(event.message).get("session") == session:
+                    replay.append(event.message)
+    return call, replay
 
-        skills = conn.execute(
-            "SELECT mastery_stage, COUNT(*) FROM skill_items WHERE language_code = ? GROUP BY mastery_stage",
-            (lang,),
-        ).fetchall()
-        print("  Skill graph      :", ", ".join(f"{st}={cnt}" for st, cnt in skills))
 
-        if notes:
-            print("\n=== ANNOTATED NOTES ===")
-            print(notes)
+def print_coverage(director: list[str]) -> None:
+    turns = [fields(line) for line in director if line.startswith("[coverage] ")]
+    required = ("covered", "total", "unknown", "exposed")
+    if not turns or any(count(turn.get(key)) is None for turn in turns for key in required):
+        print("  Mandarin coverage: unavailable")
+        return
+    covered, total, unknown, exposed = (sum(int(turn[key]) for turn in turns) for key in required)
+    share = f"{covered}/{total} Hanzi ({covered / total:.0%})" if total else UNAVAILABLE
+    print(f"  Mandarin coverage: {share} across {len(turns)} logged turns")
+    print(f"  Unfamiliar phrases: {unknown} | answer exposures: {exposed}")
+    unfamiliar = [turn.get("gloss") for turn in turns if int(turn["unknown"]) > 0]
+    if unfamiliar:
+        no_gloss = display(unfamiliar.count("false")) if all(flag in ("true", "false") for flag in unfamiliar) else UNAVAILABLE
+        print(f"  Unfamiliar turns without a possible gloss: {no_gloss} / {len(unfamiliar)} (review flag)")
 
-        print("\n=== TRANSCRIPT ===")
-        for seq, spk, txt in transcript_rows:
-            print(f"  [{seq:02d}] {spk:6s}: {txt}")
 
+def print_timing(messages: list[str]) -> None:
+    print("\n=== SPEECH TIMING (ms) ===")
+    totals = next((fields(line) for line in reversed(messages) if line.startswith("totals ")), {})
+    for clock, label in (("server", "Server (legacy)"), ("local", "Local (voice / playback)")):
+        user = count(totals.get(clock + "UserMs"))
+        tutor = count(totals.get(clock + "TutorMs"))
+        combined = count(totals.get(clock + "CombinedMs"))
+        share = f"{user / combined:.0%}" if user is not None and tutor is not None and combined else UNAVAILABLE
+        print(f"  {label}: learner={display(user)} tutor={display(tutor)} floor={share}")
+    status = render_fields(totals, TIMING_STATUS_FIELDS)
+    if status:
+        print(f"  {status}")
+    timing = [render_fields(fields(line), TIMING_FIELDS) for line in messages if line.startswith("timing ")]
+    if not any(timing):
+        print("  Onset comparison: unavailable")
+    for line in filter(None, timing):
+        print(f"  timing {line}")
+    for message in messages:
+        if message.startswith("disruption "):
+            reason = render_fields(fields(message), ("reason",))
+            if reason:
+                print(f"  disruption {reason}")
+
+
+def print_runtime(call: list[Event], language: str) -> None:
+    if not call:
+        print("\n=== CALL TELEMETRY ===\n  Unavailable: missing call boundaries or save marker")
+        return
+    print(f"\n=== CALL TELEMETRY (PID {call[0].pid}) ===")
+    end = next(
+        fields(event.message) for event in reversed(call)
+        if event.tag == "LixCall" and event.message.startswith("end ")
+    )
+    print(f"  Transport: framesSent={display(count(end.get('framesSent')))} framesDropped={display(count(end.get('framesDropped')))}")
+    messages = [event.message for event in call if event.tag == "LixCall"]
+    director = [event.message for event in call if event.tag == "LixDirector"]
+    if language == "zh-CN":
+        print_coverage(director)
+
+    # These are event logs, not hardware counters. Silence is not a measured zero.
+    counts = Counter()
+    audit_results = Counter()
+    for _, tag, message in call:
+        if tag == "Choreographer" and message.startswith("Skipped "):
+            counts["Choreographer jank events"] += 1
+        elif tag == "AudioTrack" and "restartIfDisabled" in message:
+            counts["AudioTrack underruns"] += 1
+        elif tag == "GeminiLiveTransport" and message.startswith("Injected silent [DIRECTOR] "):
+            ok = fields(message).get("ok")
+            if ok in ("true", "false"):
+                counts["Silent cues sent" if ok == "true" else "Silent cues rejected"] += 1
+        elif tag == "GeminiTurnAuditor":
+            if message == "Blind audio audit started":
+                counts["Blind audio audits"] += 1
+            elif message.startswith("Blind audio result "):
+                status = fields(message).get("status")
+                if status in ("no_speech", "empty_transcript", "transcribed", "unavailable", "invalid_response"):
+                    audit_results[status] += 1
+    for label in ("Choreographer jank events", "AudioTrack underruns", "Silent cues sent", "Silent cues rejected", "Blind audio audits"):
+        print(f"  {label}: {display(counts.get(label))}")
+
+    if audit_results:
+        print("  Blind audit results: " + ", ".join(f"{status}={n}" for status, n in audit_results.items()))
+    print_timing(messages)
+    print_director(director, include_coverage=language == "zh-CN")
+
+
+def print_director(messages: list[str], include_coverage: bool) -> None:
+    print("\n=== DIRECTOR DECISIONS ===")
+    printed = False
+    for message in messages:
+        phase, _, rest = message.partition(" ")
+        action = rest.partition(" ")[0]
+        values = fields(rest)
+        if phase == "[intro]" and action in ("scheduled", "observed", "unconfirmed", "totals"):
+            prefix = f"{phase} {action}"
+            keys = ("scheduled", "observed", "unconfirmed") if action == "totals" else ("item", "attempt", "deferred")
+        elif phase == "[pace]" and action in ("missed", "release_t0"):
+            prefix, keys = f"{phase} {action}", ("item", "stage")
+        elif phase == "[steer]" and action in ("emit", "skip"):
+            prefix, keys = f"{phase} {action}", ("kind", "reason", "item", "episode", "stage", "intro", "from", "to")
+        elif phase == "[observe]" and count(values.get("turn")) is not None:
+            prefix, keys = phase, ("turn", "item", "stage", "result", "onsetMs", "timing", "clock")
+        elif phase == "[plan]":
+            prefix, keys = phase, ("episode", "fluency")
+        elif phase == "[opportunity]":
+            prefix, keys = phase, ("item", "result")
+        elif phase == "[coverage]" and include_coverage:
+            prefix, keys = phase, ("covered", "total", "unknown", "gloss", "exposed")
+        else:
+            continue
+        details = render_fields(values, keys)
+        if details:
+            print(f"  {prefix} {details}")
+            printed = True
+    if not printed:
+        print("  unavailable")
+
+
+def print_replay(replay: list[str]) -> None:
+    print("\n=== REPLAY & FIX (post-call, pitch height is advisory) ===")
+    if not replay:
+        print("  unavailable")
+        return
+    outcomes = Counter()
+    for message in replay:
+        values = fields(message)
+        if values.get("outcome") not in REPLAY_OUTCOMES:
+            values["outcome"] = "na"
+        phase = message.partition(" ")[0]
+        print(f"  {phase} {render_fields(values, REPLAY_FIELDS)}")
+        outcomes[display(values["outcome"])] += 1
+    print("  Recorded comparisons: " + ", ".join(f"{outcome}={n}" for outcome, n in outcomes.items()))
+
+
+def audit_last_call(conn: sqlite3.Connection, logcat: str) -> None:
+    cursor = conn.cursor()
+    cursor.row_factory = sqlite3.Row
+    session = cursor.execute("SELECT * FROM sessions ORDER BY started_at_ms DESC, id DESC LIMIT 1").fetchone()
+    if not session:
+        print("No saved sessions found.")
+        return
+    sid, lang = session["id"], session["language_code"]
+    duration = (session["ended_at_ms"] - session["started_at_ms"]) / 1000
+    print(f"=== LIX CALL SCORECARD (Session #{sid} | {lang} | {session['level_id']} | {duration:.1f}s) ===")
+    tables = {row[0] for row in cursor.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    card = None
+    if "session_scorecards" in tables:
+        card = cursor.execute("SELECT * FROM session_scorecards WHERE session_id = ?", (sid,)).fetchone()
+    print_scorecard(dict(card) if card else {})
+    if "skill_items" in tables:
+        skills = cursor.execute(
+            "SELECT mastery_stage, COUNT(*) FROM skill_items WHERE language_code = ? GROUP BY mastery_stage", (lang,)
+        )
+        print("  Current skill graph:", ", ".join(f"{stage}={count}" for stage, count in skills) or UNAVAILABLE)
+
+    if "annotated_summary" in session.keys() and session["annotated_summary"]:
+        print("\n=== ANNOTATED NOTES ===")
+        print(session["annotated_summary"])
+    print("\n=== TRANSCRIPT ===")
+    for seq, speaker, text in cursor.execute(
+        "SELECT seq, speaker, text FROM transcript_entries WHERE session_id = ? ORDER BY seq", (sid,)
+    ):
+        print(f"  [{seq:02d}] {speaker:6s}: {text}")
+
+    call, replay = call_intervals(logcat, sid)
+    print_runtime(call, lang)
+    print_replay(replay)
+
+
+def main() -> None:
+    db = subprocess.check_output(["adb", "exec-out", "run-as", "com.lix.app", "cat", "databases/lix_sessions.db"])
     try:
-        pid = adb(["shell", "pidof", "com.lix.app"]).strip()
-        if pid:
-            logs = adb(["logcat", "-d", f"--pid={pid}"])
-            jank = sum(1 for l in logs.splitlines() if "Choreographer: Skipped" in l)
-            underruns = sum(1 for l in logs.splitlines() if "AudioTrack: restartIfDisabled" in l)
-            directives = sum(1 for l in logs.splitlines() if "Injected silent [DIRECTOR]" in l)
-            audio_audits = sum(1 for l in logs.splitlines() if "Blind audio audit" in l)
-            disconnect_lines = [l for l in logs.splitlines() if "Disconnecting transport" in l]
-            director_lines = [
-                l.split("LixDirector: ", 1)[1]
-                for l in logs.splitlines()
-                if "LixDirector: " in l
-            ]
-            injected_lines = [
-                l.split("Injected silent [DIRECTOR] ", 1)[1]
-                for l in logs.splitlines()
-                if "Injected silent [DIRECTOR] " in l
-            ]
-            replay_lines = [l.split("ReplayFix: ", 1)[1] for l in logs.splitlines() if "ReplayFix: " in l]
-            print(f"\n=== RUNTIME TELEMETRY (PID {pid}) ===")
-            print(f"  Choreographer jank events : {jank}")
-            print(f"  AudioTrack underruns      : {underruns}")
-            print(f"  Silent [DIRECTOR] cues    : {directives}")
-            print(f"  Blind audio audits        : {audio_audits}")
-            if disconnect_lines:
-                print(f"  Transport stats           : {disconnect_lines[-1].split('Disconnecting transport ')[-1]}")
-            if director_lines:
-                print("\n=== DIRECTOR DECISIONS ===")
-                for line in director_lines[-30:]:
-                    print(f"  {line}")
-            if injected_lines:
-                print("\n=== INJECTED [DIRECTOR] CUES ===")
-                for line in injected_lines[-20:]:
-                    print(f"  {line}")
-            if replay_lines:
-                print("\n=== REPLAY & FIX CONTOURS ===")
-                for line in replay_lines:
-                    print(f"  {line}")
-    except Exception as exc:
-        print(f"\n(Skipped logcat telemetry: {exc})")
-
-    return 0
+        logs = subprocess.check_output(["adb", "logcat", "-d", "-v", "threadtime", "-s", *LOG_TAGS], text=True, errors="replace")
+    except subprocess.CalledProcessError:
+        logs = ""
+    with tempfile.NamedTemporaryFile(suffix=".db") as snapshot:
+        snapshot.write(db)
+        snapshot.flush()
+        with closing(sqlite3.connect(snapshot.name)) as conn:
+            audit_last_call(conn, logs)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

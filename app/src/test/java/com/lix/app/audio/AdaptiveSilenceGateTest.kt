@@ -1,7 +1,10 @@
 package com.lix.app.audio
 
+import com.lix.app.domain.model.AudioConfig
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
+import java.util.function.LongSupplier
 
 class AdaptiveSilenceGateTest {
 
@@ -47,6 +50,56 @@ class AdaptiveSilenceGateTest {
         assertEquals(listOf<Byte>(3, 4, 5, 6, 7, 8), emitted)
         assertEquals(6L, gate.gatedFrameCount)
         assertEquals(1, streamEndCount)
+    }
+
+    @Test
+    fun `speech time excludes pre-roll and hangover and retains the opening onset through pauses`() {
+        var now = 0L
+        val gate = AdaptiveSilenceGate(hangoverFrames = 2, nanoTime = LongSupplier { now })
+        val frame = ByteArray(AudioConfig.INPUT_FRAME_BYTES)
+        fun push(endMs: Long, rms: Float, bytes: Int = frame.size) {
+            now = endMs * 1_000_000L
+            gate.processFrame(frame, bytes, rms, emit = { _, _ -> })
+        }
+
+        assertNull(gate.lastSpeechStartNanos)
+        push(100, 0f)
+        push(110, 0.25f, frame.size / 2)
+        assertEquals(10L, gate.voicedMs)
+        assertEquals(100_000_000L, gate.lastSpeechStartNanos)
+
+        push(130, 0f)
+        push(150, 0.25f)
+        assertEquals(30L, gate.voicedMs)
+        assertEquals(100_000_000L, gate.lastSpeechStartNanos)
+        push(170, 0f)
+        push(190, 0f)
+        push(210, 0f)
+        assertEquals(30L, gate.voicedMs)
+
+        push(230, 0.25f)
+        assertEquals(50L, gate.voicedMs)
+        assertEquals(210_000_000L, gate.lastSpeechStartNanos)
+    }
+
+    @Test
+    fun `stream reset keeps accumulated partial-read speech but session reset clears it`() {
+        var now = 20_000_000L
+        val gate = AdaptiveSilenceGate(nanoTime = LongSupplier { now })
+        val halfMillisecond = ByteArray(16)
+        gate.processFrame(halfMillisecond, halfMillisecond.size, 0.25f, emit = { _, _ -> })
+        assertEquals(0L, gate.voicedMs)
+
+        gate.reset()
+        assertNull(gate.lastSpeechStartNanos)
+        now += 20_000_000L
+        gate.processFrame(halfMillisecond, halfMillisecond.size, 0.25f, emit = { _, _ -> })
+        assertEquals(1L, gate.voicedMs)
+        assertEquals(39_500_000L, gate.lastSpeechStartNanos)
+
+        gate.resetForSession()
+        assertEquals(0L, gate.voicedMs)
+        assertNull(gate.lastSpeechStartNanos)
     }
 
     @Test

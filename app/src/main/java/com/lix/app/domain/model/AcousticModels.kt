@@ -10,12 +10,11 @@ data class PitchFrame(
 )
 
 /**
- * Speaker-normalized pitch trajectory mapped onto Chao's 1.0..5.0 tone scale using P5-P95 log-F0
- * percentiles, resampled onto a fixed point grid for visual overlay and DTW comparison.
+ * Pitch trajectory on a Chao 1.0..5.0 grid for the overlay. When speaker bounds are available,
+ * [utterancePoints] keeps the shape comparison on an utterance-relative grid for both speakers.
  *
- * [usedSpanFloor] is true when an utterance lacked external speaker bounds and its pitch span fell
- * below the minimum floor (for example an isolated flat Tone 1 phrase), meaning shape is reliable
- * while absolute register height is artificially centered around Chao 3.0.
+ * [usedSpanFloor] means the overlay uses a widened utterance span to avoid amplifying jitter.
+ * A flat contour can still show shape, but its position cannot establish relative pitch height.
  */
 data class NormalizedContour(
     val points: List<Float>,
@@ -24,26 +23,44 @@ data class NormalizedContour(
     val voicedFrameCount: Int,
     val usedSpanFloor: Boolean = false,
     val hasSpeakerBounds: Boolean = false,
+    val abstentionReason: String? = null,
+    internal val utterancePoints: List<Float>? = null,
 ) {
-    val isReliable: Boolean get() = points.size >= MIN_RELIABLE_POINTS && voicedFrameCount >= MIN_VOICED_FRAMES
+    val isReliable: Boolean
+        get() = abstentionReason == null &&
+            voicedFrameCount >= MIN_VOICED_FRAMES &&
+            points.size >= MIN_RELIABLE_POINTS &&
+            points.all { it in 1f..5f } &&
+            (utterancePoints == null || utterancePoints.size == points.size && utterancePoints.all { it in 1f..5f })
 
     companion object {
         const val MIN_RELIABLE_POINTS = 6
-        const val MIN_VOICED_FRAMES = 6
+        const val MIN_VOICED_FRAMES = 8
     }
 }
 
+enum class ToneOutcome {
+    SHAPE_MISMATCH,
+    SHAPE_ONLY,
+    HEIGHT_DIFFERENCE,
+    AGREEMENT,
+}
+
 /**
- * Comparison between a learner's normalized pitch contour and a native reference clip.
+ * Whole-phrase pitch comparison. [registerShift] is learner minus reference in Chao units,
+ * or null without comparable speaker ranges. Height is advisory, never a pronunciation grade.
  */
 data class ToneComparisonResult(
     val userContour: NormalizedContour,
     val nativeContour: NormalizedContour,
     val shapeError: Float,
-    val registerShift: Float,
+    val registerShift: Float?,
     val diagnosis: String,
-    val isGoodMatch: Boolean,
-)
+    val outcome: ToneOutcome,
+) {
+    /** A shape match can still have an advisory height difference. */
+    val isGoodMatch: Boolean get() = outcome != ToneOutcome.SHAPE_MISMATCH
+}
 
 /**
  * Buffered 16 kHz mono PCM clip of one learner turn during a live call.
@@ -59,6 +76,7 @@ data class RecordedTurnClip(
     val hadErrorOrRetry: Boolean,
     val pcm16kBytes: ByteArray,
     val turnEntryId: Long? = null,
+    val contourComparable: Boolean = true,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -72,6 +90,7 @@ data class RecordedTurnClip(
             onsetMs == other.onsetMs &&
             hadErrorOrRetry == other.hadErrorOrRetry &&
             turnEntryId == other.turnEntryId &&
+            contourComparable == other.contourComparable &&
             pcm16kBytes.contentEquals(other.pcm16kBytes)
     }
 
@@ -85,6 +104,7 @@ data class RecordedTurnClip(
         result = 31 * result + onsetMs
         result = 31 * result + hadErrorOrRetry.hashCode()
         result = 31 * result + (turnEntryId?.hashCode() ?: 0)
+        result = 31 * result + contourComparable.hashCode()
         result = 31 * result + pcm16kBytes.contentHashCode()
         return result
     }
@@ -109,6 +129,8 @@ data class ReplayFixItem(
     val nativeError: String = "",
     val isRecordingRetry: Boolean = false,
     val hasRetried: Boolean = false,
+    val contourComparable: Boolean = true,
+    val isAnalyzingPitch: Boolean = false,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -126,7 +148,9 @@ data class ReplayFixItem(
             isLoadingNative == other.isLoadingNative &&
             nativeError == other.nativeError &&
             isRecordingRetry == other.isRecordingRetry &&
-            hasRetried == other.hasRetried
+            hasRetried == other.hasRetried &&
+            contourComparable == other.contourComparable &&
+            isAnalyzingPitch == other.isAnalyzingPitch
     }
 
     override fun hashCode(): Int {
@@ -144,6 +168,8 @@ data class ReplayFixItem(
         result = 31 * result + nativeError.hashCode()
         result = 31 * result + isRecordingRetry.hashCode()
         result = 31 * result + hasRetried.hashCode()
+        result = 31 * result + contourComparable.hashCode()
+        result = 31 * result + isAnalyzingPitch.hashCode()
         return result
     }
 }

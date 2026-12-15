@@ -14,14 +14,18 @@ class TurnRecordingRingBuffer(
     private data class SequencedClip(
         val sequence: Long,
         val clip: RecordedTurnClip,
-    )
+    ) {
+        val needsReview: Boolean get() = clip.hadErrorOrRetry || !clip.contourComparable
+    }
 
     private val lock = Any()
     private val clips = ArrayDeque<SequencedClip>(capacity)
     private var nextSequence = 1L
 
     fun record(clip: RecordedTurnClip) {
-        if (clip.pcm16kBytes.size < TurnAudioBuffer.MIN_AUDITABLE_BYTES) return
+        if (clip.pcm16kBytes.isEmpty() ||
+            (clip.contourComparable && clip.pcm16kBytes.size < TurnAudioBuffer.MIN_AUDITABLE_BYTES)
+        ) return
         synchronized(lock) {
             if (clips.size >= capacity) {
                 clips.removeFirst()
@@ -32,23 +36,18 @@ class TurnRecordingRingBuffer(
 
     /**
      * Retroactively flags a recorded turn as errored after an async Tier-2 audit.
-     * Matches [turnEntryId] exactly when available so a delayed audit for Turn 1 never flags
-     * a subsequent clean retry of the same [itemId].
+     * Requires an exact [turnEntryId] and [itemId] so a delayed or unbound audit cannot flag
+     * a subsequent clean retry of the same item.
      */
     fun markTurnAsError(turnEntryId: Long?, itemId: String) {
+        if (turnEntryId == null) return
         synchronized(lock) {
-            if (turnEntryId != null) {
-                for (i in clips.lastIndex downTo 0) {
-                    if (clips[i].clip.turnEntryId == turnEntryId) {
-                        clips[i] = clips[i].copy(clip = clips[i].clip.copy(hadErrorOrRetry = true))
-                        return
-                    }
-                }
-                return
-            }
             for (i in clips.lastIndex downTo 0) {
-                if (clips[i].clip.itemId == itemId) {
-                    clips[i] = clips[i].copy(clip = clips[i].clip.copy(hadErrorOrRetry = true))
+                val entry = clips[i]
+                if (entry.clip.turnEntryId == turnEntryId && entry.clip.itemId == itemId) {
+                    if (!entry.clip.hadErrorOrRetry) {
+                        clips[i] = entry.copy(clip = entry.clip.copy(hadErrorOrRetry = true))
+                    }
                     return
                 }
             }
@@ -76,14 +75,14 @@ class TurnRecordingRingBuffer(
         val byItem = LinkedHashMap<String, SequencedClip>()
         for (entry in all) {
             val prev = byItem[entry.clip.itemId]
-            if (prev == null || entry.clip.hadErrorOrRetry || !prev.clip.hadErrorOrRetry) {
+            if (prev == null || entry.needsReview || !prev.needsReview) {
                 byItem[entry.clip.itemId] = entry
             }
         }
 
         return byItem.values
             .sortedWith(
-                compareByDescending<SequencedClip> { it.clip.hadErrorOrRetry }
+                compareByDescending<SequencedClip> { it.needsReview }
                     .thenByDescending { it.clip.onsetMs > HESITATION_THRESHOLD_MS }
                     .thenByDescending { it.sequence },
             )
@@ -91,6 +90,7 @@ class TurnRecordingRingBuffer(
             .map { entry ->
                 val clip = entry.clip
                 val reason = when {
+                    !clip.contourComparable -> "Missing syllable"
                     clip.hadErrorOrRetry -> "Slip or retry caught"
                     clip.onsetMs > HESITATION_THRESHOLD_MS -> String.format(
                         Locale.US,
@@ -108,6 +108,7 @@ class TurnRecordingRingBuffer(
                     reasonLabel = reason,
                     userPcm16k = clip.pcm16kBytes,
                     isLoadingNative = true,
+                    contourComparable = clip.contourComparable,
                 )
             }
     }

@@ -91,7 +91,7 @@ class GeminiLiveTransport(
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     if (activeSocket.get() !== webSocket) return
-                    Log.i(TAG, "WebSocket opened (HTTP ${response.code}), sending setup for model=${config.modelId}")
+                    Log.i(TAG, "WebSocket opened (HTTP ${response.code}), sending setup")
                     _events.tryEmit(TransportEvent.Connected)
                     val setupJson = GeminiLiveProtocol.encodeSetup(config)
                     val sent = webSocket.send(setupJson)
@@ -119,7 +119,7 @@ class GeminiLiveTransport(
                     if (activeSocket.compareAndSet(webSocket, null)) {
                         setupReady.set(false)
                         stopSenderLoop()
-                        Log.i(TAG, "WebSocket closed code=$code reason=$reason")
+                        Log.i(TAG, "WebSocket closed code=$code")
                         _events.tryEmit(TransportEvent.Closed(code, reason))
                     }
                 }
@@ -130,7 +130,7 @@ class GeminiLiveTransport(
                         stopSenderLoop()
                         val httpDetail = response?.let { " (HTTP ${it.code} ${it.message})" }.orEmpty()
                         val msg = (t.message ?: "WebSocket connection failed") + httpDetail
-                        Log.w(TAG, "Gemini Live socket failure: $msg", t)
+                        Log.w(TAG, "Gemini Live socket failure http=${response?.code} error=${t.javaClass.simpleName}")
                         _events.tryEmit(TransportEvent.Failure(msg, t))
                     }
                 }
@@ -170,7 +170,7 @@ class GeminiLiveTransport(
         if (!setupReady.get() || directive.isBlank()) return
         val payload = GeminiLiveProtocol.encodeSilentDirectorDirective(directive)
         val ok = socket.send(payload)
-        Log.i(TAG, "Injected silent [DIRECTOR] ok=$ok: ${directive.take(260)}")
+        Log.i(TAG, "Injected silent [DIRECTOR] ok=$ok")
     }
 
     override fun disconnect() {
@@ -189,7 +189,7 @@ class GeminiLiveTransport(
         val decodedEvents = GeminiLiveProtocol.decodeServerMessage(rawJson)
         if (decodedEvents.isEmpty()) {
             if (!GeminiLiveProtocol.isBenignNoOpFrame(rawJson)) {
-                Log.d(TAG, "Unhandled server frame: ${rawJson.take(240)}")
+                Log.d(TAG, "Unhandled server frame chars=${rawJson.length}")
             }
             return
         }
@@ -210,7 +210,7 @@ class GeminiLiveTransport(
                     Log.d(TAG, "Session resumption handle updated resumable=${event.resumable}")
                 }
                 is TransportEvent.GoAway -> {
-                    Log.w(TAG, "Server goAway received timeLeft=${event.timeLeft}")
+                    Log.w(TAG, "Server goAway received")
                 }
                 TransportEvent.Interrupted -> {
                     Log.w(TAG, "Server interrupted (barge-in) after $turnAudioBytes audio bytes")
@@ -221,7 +221,7 @@ class GeminiLiveTransport(
                     turnAudioBytes = 0L
                 }
                 is TransportEvent.Failure -> {
-                    Log.e(TAG, "Server protocol failure: ${event.message}")
+                    Log.e(TAG, "Server protocol failure")
                 }
                 else -> Unit
             }

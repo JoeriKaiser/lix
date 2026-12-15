@@ -4,7 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
-import androidx.core.database.sqlite.transaction
+import androidx.core.database.getIntOrNull
 import com.lix.app.domain.model.EpisodeProgressRecord
 import com.lix.app.domain.model.LearnerMemory
 import com.lix.app.domain.model.MasteryStage
@@ -26,18 +26,24 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import java.io.Closeable
 
 /**
- * Zero-dependency local SQLite v3 storage for sessions, transcripts, spoken FSRS-5 skill graph,
- * practice consistency days, and automated call quality scorecards.
+ * Local storage for sessions, transcripts, the spoken FSRS-5 skill graph,
+ * practice days and versioned call scorecards.
  */
-class SqliteSessionRepository(context: Context) : SessionRepository {
-    private val dbHelper = LixDbHelper(context.applicationContext)
+class SqliteSessionRepository(
+    context: Context,
+    databaseName: String = DATABASE_NAME,
+) : SessionRepository, Closeable {
+    private val dbHelper = LixDbHelper(context.applicationContext, databaseName)
     private val json = Json { ignoreUnknownKeys = true }
     private val stringListSerializer = ListSerializer(String.serializer())
 
     private val _dataVersion = MutableStateFlow(0L)
     override val dataVersion: StateFlow<Long> = _dataVersion.asStateFlow()
+
+    override fun close() = dbHelper.close()
 
     override suspend fun saveSession(record: SessionRecord): Long = withContext(Dispatchers.IO) {
         val db = dbHelper.writableDatabase
@@ -92,10 +98,16 @@ class SqliteSessionRepository(context: Context) : SessionRepository {
             put("max_new_items_budget", scorecard.maxNewItemsBudget)
             put("retrieval_turns", scorecard.retrievalTurns)
             put("intro_turns", scorecard.introTurns)
-            put("user_floor_share", scorecard.userFloorShare)
+            put("user_floor_share", scorecard.userFloorShare ?: UNKNOWN_FLOOR_SHARE)
             put("auditor_catches", scorecard.auditorCatches)
             put("cold_recalls_passed", scorecard.coldRecallsPassed)
             put("avg_onset_ms", scorecard.avgOnsetMs)
+            put("scoring_version", scorecard.scoringVersion)
+            put("planned_target_count", scorecard.plannedTargetCount)
+            put("independent_target_count", scorecard.independentTargetCount)
+            put("assisted_turns", scorecard.assistedTurns)
+            put("outside_plan_reuse_count", scorecard.outsidePlanReuseCount)
+            put("cross_session_wins", scorecard.crossSessionWins)
         }
         db.insertWithOnConflict("session_scorecards", null, values, SQLiteDatabase.CONFLICT_REPLACE)
         _dataVersion.value += 1L
@@ -105,11 +117,13 @@ class SqliteSessionRepository(context: Context) : SessionRepository {
         val db = dbHelper.readableDatabase
         val sql = """
             SELECT sc.session_id, sc.new_items_count, sc.max_new_items_budget, sc.retrieval_turns,
-                   sc.intro_turns, sc.user_floor_share, sc.auditor_catches, sc.cold_recalls_passed, sc.avg_onset_ms
+                   sc.intro_turns, sc.user_floor_share, sc.auditor_catches, sc.cold_recalls_passed, sc.avg_onset_ms,
+                   sc.scoring_version, sc.planned_target_count, sc.independent_target_count,
+                   sc.assisted_turns, sc.outside_plan_reuse_count, sc.cross_session_wins
             FROM session_scorecards sc
             INNER JOIN sessions s ON s.id = sc.session_id
             WHERE s.language_code = ?
-            ORDER BY s.started_at_ms DESC
+            ORDER BY s.started_at_ms DESC, s.id DESC
             LIMIT 1
         """.trimIndent()
         db.rawQuery(sql, arrayOf(language.code)).use { cursor ->
@@ -120,10 +134,16 @@ class SqliteSessionRepository(context: Context) : SessionRepository {
                 maxNewItemsBudget = cursor.getInt(2),
                 retrievalTurns = cursor.getInt(3),
                 introTurns = cursor.getInt(4),
-                userFloorShare = cursor.getFloat(5),
+                userFloorShare = cursor.getFloat(5).takeUnless { it == UNKNOWN_FLOOR_SHARE },
                 auditorCatches = cursor.getInt(6),
                 coldRecallsPassed = cursor.getInt(7),
                 avgOnsetMs = cursor.getInt(8),
+                scoringVersion = cursor.getInt(9),
+                plannedTargetCount = cursor.getIntOrNull(10),
+                independentTargetCount = cursor.getIntOrNull(11),
+                assistedTurns = cursor.getIntOrNull(12),
+                outsidePlanReuseCount = cursor.getIntOrNull(13),
+                crossSessionWins = cursor.getIntOrNull(14),
             )
         }
     }
@@ -233,9 +253,7 @@ class SqliteSessionRepository(context: Context) : SessionRepository {
     }
 
     override suspend fun getSkillItems(language: TargetLanguage): List<SkillItem> = withContext(Dispatchers.IO) {
-        val db = dbHelper.writableDatabase
-        ensureSeedItems(db)
-        backfillFromLegacyMemory(db, language)
+        val db = dbHelper.readableDatabase
         val items = mutableListOf<SkillItem>()
         db.query(
             "skill_items",
@@ -397,77 +415,6 @@ class SqliteSessionRepository(context: Context) : SessionRepository {
         _dataVersion.value += 1L
     }
 
-    private fun ensureSeedItems(db: SQLiteDatabase) {
-        val allSeeds = StarterCurriculum.seedItems()
-        val count = db.rawQuery("SELECT COUNT(*) FROM skill_items", null).use { c ->
-            if (c.moveToFirst()) c.getInt(0) else 0
-        }
-        if (count >= allSeeds.size) return
-        db.transaction {
-            for (item in allSeeds) {
-                insertWithOnConflict("skill_items", null, item.toContentValues(), SQLiteDatabase.CONFLICT_IGNORE)
-            }
-        }
-    }
-
-    /**
-     * Unifies legacy free-form learner_memory phrases into skill_items so previously practiced
-     * items (e.g. 谢谢, 对不起, 没关系) are immediately recognized as LEARNING by the Director.
-     */
-    private fun backfillFromLegacyMemory(db: SQLiteDatabase, language: TargetLanguage) {
-        val rawKnown = db.query(
-            "learner_memory",
-            arrayOf("known_phrases_json", "updated_at_ms"),
-            "language_code = ?",
-            arrayOf(language.code),
-            null,
-            null,
-            null,
-            "1",
-        ).use { c ->
-            if (!c.moveToFirst()) return
-            c.getString(0) to c.getLong(1)
-        }
-
-        val knownList = decodeStringList(rawKnown.first)
-        if (knownList.isEmpty()) return
-        val combinedText = knownList.joinToString("\n")
-        val updatedAt = rawKnown.second.takeIf { it > 0L } ?: System.currentTimeMillis()
-        val dueAt = updatedAt + (18L * 3_600_000L)
-
-        val newItemsToPromote = mutableListOf<String>()
-        db.query(
-            "skill_items",
-            arrayOf("id", "target_script"),
-            "language_code = ? AND mastery_stage = ?",
-            arrayOf(language.code, MasteryStage.NEW.name),
-            null,
-            null,
-            null,
-        ).use { c ->
-            while (c.moveToNext()) {
-                val id = c.getString(0)
-                val script = c.getString(1)
-                if (script.isNotBlank() && combinedText.contains(script)) {
-                    newItemsToPromote.add(id)
-                }
-            }
-        }
-
-        if (newItemsToPromote.isEmpty()) return
-        db.transaction {
-            for (id in newItemsToPromote) {
-                val values = ContentValues().apply {
-                    put("mastery_stage", MasteryStage.LEARNING.name)
-                    put("stability_days", 0.85)
-                    put("last_review_ms", updatedAt)
-                    put("due_at_ms", dueAt)
-                }
-                update("skill_items", values, "id = ?", arrayOf(id))
-            }
-        }
-    }
-
     private fun SkillItem.toContentValues(): ContentValues = ContentValues().apply {
         put("id", id)
         put("language_code", languageCode)
@@ -527,9 +474,9 @@ class SqliteSessionRepository(context: Context) : SessionRepository {
         return list
     }
 
-    private class LixDbHelper(context: Context) : SQLiteOpenHelper(
+    private inner class LixDbHelper(context: Context, databaseName: String) : SQLiteOpenHelper(
         context,
-        DATABASE_NAME,
+        databaseName,
         null,
         DATABASE_VERSION,
     ) {
@@ -571,7 +518,8 @@ class SqliteSessionRepository(context: Context) : SessionRepository {
                 )
                 """.trimIndent(),
             )
-            createV3Tables(db)
+            createPedagogyTables(db)
+            seedMissingSkills(db)
             db.execSQL("CREATE INDEX idx_sessions_lang_time ON sessions(language_code, started_at_ms DESC)")
             db.execSQL("CREATE INDEX idx_entries_session_seq ON transcript_entries(session_id, seq ASC)")
         }
@@ -592,11 +540,59 @@ class SqliteSessionRepository(context: Context) : SessionRepository {
                 )
             }
             if (oldVersion < 3) {
-                createV3Tables(db)
+                createPedagogyTables(db)
+            } else if (oldVersion < 4) {
+                addV4ScoreColumns(db)
+            }
+            // In v3, an installation that never read skills may not have been seeded yet.
+            seedMissingSkills(db)
+            if (oldVersion < 3) importLegacyMemory(db)
+        }
+
+        private fun addV4ScoreColumns(db: SQLiteDatabase) {
+            db.execSQL("ALTER TABLE session_scorecards ADD COLUMN scoring_version INTEGER NOT NULL DEFAULT 1")
+            db.execSQL("ALTER TABLE session_scorecards ADD COLUMN planned_target_count INTEGER")
+            db.execSQL("ALTER TABLE session_scorecards ADD COLUMN independent_target_count INTEGER")
+            db.execSQL("ALTER TABLE session_scorecards ADD COLUMN assisted_turns INTEGER")
+            db.execSQL("ALTER TABLE session_scorecards ADD COLUMN outside_plan_reuse_count INTEGER")
+            db.execSQL("ALTER TABLE session_scorecards ADD COLUMN cross_session_wins INTEGER")
+        }
+
+        private fun seedMissingSkills(db: SQLiteDatabase) {
+            for (item in StarterCurriculum.seedItems()) {
+                db.insertWithOnConflict("skill_items", null, item.toContentValues(), SQLiteDatabase.CONFLICT_IGNORE)
             }
         }
 
-        private fun createV3Tables(db: SQLiteDatabase) {
+        // Before v3, learner memory was the only record of practiced phrases.
+        private fun importLegacyMemory(db: SQLiteDatabase) {
+            db.rawQuery("SELECT language_code, known_phrases_json, updated_at_ms FROM learner_memory", null).use { c ->
+                while (c.moveToNext()) {
+                    val knownPhrases = decodeStringList(c.getString(1))
+                    if (knownPhrases.isEmpty()) continue
+                    val languageCode = c.getString(0)
+                    val updatedAt = c.getLong(2).takeIf { it > 0L } ?: System.currentTimeMillis()
+                    val values = ContentValues().apply {
+                        put("mastery_stage", MasteryStage.LEARNING.name)
+                        put("stability_days", 0.85)
+                        put("last_review_ms", updatedAt)
+                        put("due_at_ms", updatedAt + 18L * 3_600_000L)
+                    }
+                    for (phrase in knownPhrases) {
+                        // Match the complete script before an optional phonetic annotation or gloss.
+                        val script = phrase.substringBefore('(').substringBefore(" - ").trim()
+                        db.update(
+                            "skill_items",
+                            values,
+                            "language_code = ? AND mastery_stage = ? AND target_script = ?",
+                            arrayOf(languageCode, MasteryStage.NEW.name, script),
+                        )
+                    }
+                }
+            }
+        }
+
+        private fun createPedagogyTables(db: SQLiteDatabase) {
             db.execSQL(
                 """
                 CREATE TABLE IF NOT EXISTS skill_items (
@@ -659,6 +655,12 @@ class SqliteSessionRepository(context: Context) : SessionRepository {
                     auditor_catches INTEGER NOT NULL,
                     cold_recalls_passed INTEGER NOT NULL,
                     avg_onset_ms INTEGER NOT NULL,
+                    scoring_version INTEGER NOT NULL DEFAULT 1,
+                    planned_target_count INTEGER,
+                    independent_target_count INTEGER,
+                    assisted_turns INTEGER,
+                    outside_plan_reuse_count INTEGER,
+                    cross_session_wins INTEGER,
                     FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
                 )
                 """.trimIndent(),
@@ -669,6 +671,9 @@ class SqliteSessionRepository(context: Context) : SessionRepository {
 
     companion object {
         private const val DATABASE_NAME = "lix_sessions.db"
-        private const val DATABASE_VERSION = 3
+        private const val DATABASE_VERSION = 4
+
+        // v3 requires a non-null floor share. Zero is a measured value.
+        private const val UNKNOWN_FLOOR_SHARE = -1f
     }
 }

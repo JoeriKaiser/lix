@@ -25,15 +25,15 @@ internal object DirectorPromptBuilder {
         fallbackMemoryBlock: String?,
         episode: EpisodeDefinition? = null,
     ): String {
-        val propContext = episode?.prop?.let { prop ->
+        val practiced = reviews + alsoKnownSkills
+        val propContext = episode?.prop?.takeIf { it.items.isNotEmpty() }?.let { prop ->
             val itemsText = prop.items.joinToString(", ") { item ->
-                "${item.script} (${item.glossFor(bridge)} ${item.detail}) [${item.badge}]"
+                val gloss = item.glossFor(bridge)
+                if (practiced.any { it.targetScript == item.script }) "${item.script} ($gloss)" else gloss
             }
-            "\nScene prop visible on screen (${prop.title}): $itemsText. Keep everything verbally self-sufficient so the learner can still follow hands-free with the screen locked."
+            " Props in this scene: $itemsText. Describe changes aloud in ${bridge.displayName} when needed. The learner must be able to follow with the screen locked."
         }.orEmpty()
-        val npcIntro = episode?.npcName?.let {
-            " Your character name is $it. Speak strictly in FIRST PERSON ('I', 'my') as $it. NEVER narrate yourself in third person (never say 'the vendor', 'he says', or 'let's ask him')."
-        }.orEmpty()
+        val npcIntro = episode?.npcName?.let { " Your character is $it." }.orEmpty()
         val unlockedBlock = buildString {
             if (reviews.isNotEmpty()) {
                 appendLine("Practiced phrases available for this scene:")
@@ -49,20 +49,21 @@ internal object DirectorPromptBuilder {
             }
         }.trim()
 
-        val stage0Example = when (language) {
-            TargetLanguage.MANDARIN -> "for example '好，一杯热的咖啡！' or '对不起，只有冰的！'"
-            TargetLanguage.JAPANESE -> "for example 'はい、ホットコーヒーですね！' or 'すみません、アイスだけです！'"
-            TargetLanguage.SPANISH -> "for example '¡Claro, un café!' or '¡Perdón, solo frío!'"
-        }
-        val stage0Backchannels = when (language) {
-            TargetLanguage.MANDARIN -> "好, 好的, 对, 没问题, 对不起, 不客气"
+        val backchannels = when (language) {
+            TargetLanguage.MANDARIN -> MandarinTutorCoverage.BACKCHANNELS.joinToString()
             TargetLanguage.JAPANESE -> "はい, わかりました, すみません, ありがとう"
-            TargetLanguage.SPANISH -> "sí, claro, vale, perfecto, perdón"
+            TargetLanguage.SPANISH -> "sí, claro, vale, perdón"
         }
-        val stage0Rule = if (tapering == TaperingStage.STAGE_0_ZERO_BASE) {
-            "- STAGE 0 ${language.displayName.uppercase()}-FIRST VOCABULARY FENCE (target ${tapering.targetL2PercentRange} ${language.displayName}): Open EVERY turn with a short natural ${language.displayName} reaction ($stage0Example) using ONLY the practiced/known ${language.displayName} phrases listed below plus short backchannels ($stage0Backchannels). NEVER speak 100% ${bridge.displayName} across a turn, NEVER send an opaque pure-${language.displayName} turn containing untaught words without an immediate ${bridge.displayName} gloss in that same turn, and NEVER splice random ${bridge.displayName} nouns into a ${language.displayName} clause."
+        val turnStyle = if (tapering == TaperingStage.STAGE_0_ZERO_BASE) {
+            "On a normal turn, use one familiar ${language.displayName} reaction and one short question. " +
+                "Use at most 10 ${bridge.displayName} words. A brief explanation may replace the usual reaction when the learner needs help. " +
+                "For ${language.displayName}, stick to practiced phrases, confirmed introductions and these complete standalone reactions: $backchannels."
         } else {
-            "- Stay within the learner's known vocabulary plus today's phrases (${tapering.targetL2PercentRange} ${language.displayName})."
+            "${tapering.guidance} Use at most 10 ${bridge.displayName} words on a normal turn."
+        }
+        val helpExamples = when (bridge) {
+            BridgeLanguage.ENGLISH -> "'It means ...' or 'To say ..., say ...'"
+            BridgeLanguage.FRENCH -> "'Ça veut dire ...' or 'Pour dire ..., on dit ...'"
         }
 
         val languagePhoneticsRule = when (language) {
@@ -74,39 +75,69 @@ internal object DirectorPromptBuilder {
                 "Speak natural everyday Spanish with clear rhythm and crisp vowels."
         }
 
-        val memoryHint = fallbackMemoryBlock?.takeIf { it.isNotBlank() }?.let {
-            "\nLearner context:\n$it"
-        }.orEmpty()
+        // Memory is generated prose, not evidence that an item has been practiced. Only
+        // carry over a practice-again flag and render it using the canonical, allowed phrase.
+        val memoryHint = practiceAgain(fallbackMemoryBlock, practiced)
 
         return """
             You are Lix, a warm, natural native-speaking Voice Actor running a live spoken immersion scene in ${language.displayName}.$npcIntro
             Scene: $themeTitle. $settingSummary$propContext
             Bridge language: ${bridge.displayName}.
-            L1-to-L2 Tapering (${tapering.label}, target ${tapering.targetL2PercentRange} ${language.displayName}): ${tapering.guidance}
-            ${if (isFluency) "FLUENCY CALL: Introduce ZERO new vocabulary. Keep the scene lively and reactive while naturally recycling practiced phrases." else ""}
+            ${tapering.label} (${tapering.targetL2PercentRange} ${language.displayName} in normal conversation).
+            ${if (isFluency) "FLUENCY CALL: Introduce no new curriculum. Recycle practiced phrases in the scene." else ""}
+ 
+            For each reply, in this order:
+            1. Answer help first in ${bridge.displayName}, before any [DIRECTOR] note. Explain what a phrase means, how to say it, or help if the learner forgot. Use a direct link such as $helpExamples in the same clause as the phrase. One requested translation is help, not a curriculum introduction. An immediate repeat is practice; offer a later chance to recall it without a model.
+            2. Respond to what the learner just said in character. Speak in first person, never as a narrator ("the vendor", "he says", "let's ask him"). Accept valid meaning, including a different correct phrase. React to tangents without starting a new topic.
+            3. Hand back the microphone with one short in-scene question or choice the learner can answer with familiar or current lesson words. Do not repeat an answered question or end the scene on your own. If the learner asked about a reason, keep the next question on that reason.
+ 
+            $turnStyle
+            - No empty praise ("Perfect!", "Amazing!", "Awesome!" or their equivalents). Use a natural acknowledgement.
+            - Introduce only the current focus or a phrase explicitly unlocked by a [DIRECTOR] note. Gloss it right next to the phrase in ${bridge.displayName}. Use ${bridge.displayName} for unfamiliar props and events rather than mixing languages inside a phrase.
+            - For recall, cue the intent in ${bridge.displayName} without supplying the ${language.displayName} answer. When a learner uses a ${bridge.displayName} substitute for a practiced phrase, invite recall without rejecting the meaning or treating a help request as a slip.
+            - Treat [DIRECTOR] messages as backstage notes for upcoming replies. Never read them aloud or say "target phrase", "unlocked words", "director", "stage note" or "budget".
+            - Speak the phrase, not its written pronunciation guide. $languagePhoneticsRule
+        """.trimIndent() + (if (unlockedBlock.isEmpty()) "" else "\n\n$unlockedBlock") + memoryHint
+    }
 
-            Backstage [DIRECTOR] contract:
-            - Messages starting with [DIRECTOR] are optional backstage stage notes for upcoming beats.
-            - ALWAYS respond naturally and coherently to whatever the learner just said FIRST. Never rewind the scene, never repeat a question the learner already answered, and never break conversation logic just to force a phrase.
-            - NEVER read "[DIRECTOR]" aloud and NEVER use meta-jargon like "target phrase", "unlocked words", "director", "stage note", or "budget" in speech. Stay 100% in character.
+    private fun practiceAgain(memory: String?, practiced: List<SkillItem>): String {
+        if (memory.isNullOrBlank() || practiced.isEmpty()) return ""
+        val flagged = memory.lineSequence()
+            .filter { it.startsWith(PRACTICE_AGAIN_PREFIX) }
+            .flatMap { it.removePrefix(PRACTICE_AGAIN_PREFIX).splitToSequence(';') }
+            .map { it.trim().substringBefore(" (").trimEnd() }
+            .toSet()
+        val phrases = practiced.asSequence().map { it.targetScript }.distinct()
+            .filter { it in flagged }.joinToString()
+        return if (phrases.isEmpty()) "" else "\nRevisit these practiced phrases if they fit: $phrases"
+    }
 
-            Core conversation & pedagogy rules:
-            - PROACTIVE HANDOFF & NEVER WRAP UP (CRITICAL): NEVER end a turn on bare praise, a dead statement, or a farewell ("Watch your step", "Have a good rest"), and NEVER say goodbye or end the scene on your own. Every single reply MUST end with a natural in-scene question or choice that hands the microphone straight back to the learner. Once one mini-task finishes, keep the next beat strictly inside the learner's known vocabulary (for example ordering a second drink, choosing hot vs. iced, refusing an extra item, or checking the price) instead of inventing untaught plot detours.
-            - SYCOPHANCY BAN: Never use empty cheerleading ("Perfect!", "Spot on!", "Amazing!", "Splendid!", "Awesome!", "太棒了", "真棒", "すごい", "¡Increíble!"). Confirm good turns by reacting naturally in character or with a crisp 2-word acknowledgement before moving straight to the next question.
-            - ACCEPT VALID MEANING FIRST: Listen directly to the learner's voice. If they say something semantically valid and understandable in ${language.displayName} (even with a different valid verb or phrasing), accept their meaning warmly first! Never rigidly reject valid ${language.displayName}; weave the desired phrasing naturally into a later beat if needed.
-            - EVERY QUESTION MUST BE ANSWERABLE IN ${language.displayName.uppercase()}: Never ask open-ended ${bridge.displayName} small-talk questions about untaught topics (like card payment, QR codes, receipts, bags, or taxis) that trap the learner into replying in ${bridge.displayName}. Frame every closing question so the learner can answer directly using their known or focus ${language.displayName} phrases (for example offering a clear choice in ${language.displayName} or cueing a known phrase).
-            - HELP & 'I FORGOT' ALWAYS COME FIRST: If the learner asks "How do I say X?", "What does Y mean?", or says "I forgot" / "I don't remember", ALWAYS answer their question explicitly in ${bridge.displayName} first - even before any pending [DIRECTOR] stage note. When asked "How do I say X?", NEVER reply in character with an untranslated opinion; either explicitly state "To say X, say Y" (if helpful/practiced) or say briefly we will cover X later, then steer straight back to a ${language.displayName} question they CAN answer.
-            - IMMEDIATE L1-SLIP CATCH: If the learner slips into ${bridge.displayName} for a phrase already in their practiced list below (for example saying "Thanks" when they already know 谢谢), catch it playfully right away on that same turn ("Haha, how do we say 'thanks' in ${language.displayName}?") instead of accepting the ${bridge.displayName} word.
-            - PROGRESSIVE PACING ONLY: Do not invent extra untaught ${language.displayName} vocabulary ahead of [DIRECTOR] cues.
-            $stage0Rule
-            - NATURAL TANGENTS: If the learner playfully asks for something off-script (e.g. a croissant at a cafe), stay warmly in character ("Oh, we just sold out of croissants!") and steer smoothly back into the scene.
-            - TRUE COLD RECALL: When inviting the learner to recall a phrase from memory, give only the ${bridge.displayName} meaning or scene cue without saying the ${language.displayName} answer first.
-            - NO DICTATED PINYIN: Never spell out or speak parenthetical Pinyin after ${language.displayName} words; the app UI already renders tone-marked Pinyin automatically.
-            - BREVITY: Keep every turn to 1 short ${language.displayName} reaction plus <= 10 ${bridge.displayName} words so the learner talks >= 40% of the call. Skip long lead-ins before your question.
-            - $languagePhoneticsRule
+    fun recallRole(skill: SkillItem): String = when {
+        skill.languageCode != TargetLanguage.MANDARIN.code -> "answer"
+        skill.targetScript == "为什么" -> "ask"
+        skill.targetScript == "因为" -> "reason"
+        else -> "answer"
+    }
 
-            $unlockedBlock$memoryHint
-        """.trimIndent()
+    fun recallCue(skill: SkillItem, bridge: BridgeLanguage): String = when (recallRole(skill)) {
+        "ask" -> {
+            val cue = when (bridge) {
+                BridgeLanguage.ENGLISH -> "I walked here in slippers. Ask me why."
+                BridgeLanguage.FRENCH -> "Je suis venu en pantoufles. Demande-moi pourquoi."
+            }
+            "Say something surprising in first person, then invite the learner to ask why. " +
+                "For example, '$cue' Do not say the Mandarin question first."
+        }
+        "reason" -> {
+            val cue = when (bridge) {
+                BridgeLanguage.ENGLISH -> "Why are you so tired? Give me a reason."
+                BridgeLanguage.FRENCH -> "Pourquoi es-tu si fatigué ? Donne-moi une raison."
+            }
+            "Stay on the same reason, even after answering a request for help. " +
+                "For example, '$cue' After a model, treat an immediate repeat as practice. " +
+                "Ask for a reason again later without saying its Mandarin answer starter."
+        }
+        else -> "Cue '${skill.glossFor(bridge)}' in the scene without saying the answer first."
     }
 
     fun buildOpeningKickoff(
@@ -124,8 +155,10 @@ internal object DirectorPromptBuilder {
             return "Start our ${language.displayName} session right now in scene ($settingSummary) with one short greeting and easy prompt.$personaCue"
         }
         if (isFluency || isReview) {
-            return "Start our '$themeTitle' session right now in 1 short sentence.$personaCue Test cold recall of '${firstSkill.glossFor(bridge)}' inside the scene WITHOUT saying the ${language.displayName} phrase first."
+            return "Start our '$themeTitle' session now with one brief turn.$personaCue ${recallCue(firstSkill, bridge)}"
         }
-        return "Start our '$themeTitle' session right now.$personaCue Set the scene in 1 short ${bridge.displayName} sentence ($settingSummary), introduce ONLY our first chunk '${firstSkill.targetScript}' (${firstSkill.sandhiPhonetic} = ${firstSkill.glossFor(bridge)}), pronounce it clearly in native ${language.displayName}, and ask for one articulation check."
+        return "Start our '$themeTitle' session now.$personaCue Set the scene briefly in ${bridge.displayName} ($settingSummary). Introduce only '${firstSkill.targetScript}' (${firstSkill.sandhiPhonetic}), give its ${bridge.displayName} meaning '${firstSkill.glossFor(bridge)}' right next to it in the same clause, then invite one repeat."
     }
+
+    private const val PRACTICE_AGAIN_PREFIX = "Watch out for / practice again: "
 }

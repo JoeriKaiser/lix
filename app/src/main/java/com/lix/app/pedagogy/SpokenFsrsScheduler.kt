@@ -33,10 +33,21 @@ object SpokenFsrsScheduler {
         spontaneousUnprimed: Boolean = false,
     ): FsrsGrade = when {
         !passed -> FsrsGrade.AGAIN
-        spontaneousUnprimed && onsetMs in 1..2_000 -> FsrsGrade.EASY
-        requiredHintOrPrompt || onsetMs > 3_000 -> FsrsGrade.HARD
+        requiredHintOrPrompt -> FsrsGrade.HARD
+        else -> unassistedGrade(onsetMs, spontaneousUnprimed)
+    }
+
+    private fun unassistedGrade(onsetMs: Int, spontaneousUnprimed: Boolean): FsrsGrade = when {
+        onsetMs !in 1..3_000 -> FsrsGrade.HARD
+        spontaneousUnprimed && onsetMs <= 2_000 -> FsrsGrade.EASY
         else -> FsrsGrade.GOOD
     }
+
+    fun isColdWin(grade: FsrsGrade): Boolean = grade == FsrsGrade.GOOD || grade == FsrsGrade.EASY
+
+    /** [nowMs] is the time of the graded attempt, not the end of the call. */
+    fun isCrossSession(item: SkillItem, nowMs: Long): Boolean =
+        item.lastReviewMs > 0L && nowMs - item.lastReviewMs >= CROSS_SESSION_MIN_GAP_MS
 
     fun scheduleReview(
         item: SkillItem,
@@ -45,16 +56,16 @@ object SpokenFsrsScheduler {
         onsetMs: Int = 0,
         l1SlipOccurred: Boolean = false,
     ): SkillItem {
-        val elapsedMs = if (item.lastReviewMs > 0L) max(0L, nowMs - item.lastReviewMs) else 0L
-        val isCrossSession = item.lastReviewMs > 0L && elapsedMs >= CROSS_SESSION_MIN_GAP_MS
-        val elapsedDays = elapsedMs.toDouble() / MS_PER_DAY.toDouble()
+        val crossSession = isCrossSession(item, nowMs)
+        // Apply the timing cap to the whole schedule, even for a caller-supplied grade.
+        val reviewGrade = if (isColdWin(grade)) unassistedGrade(onsetMs, grade == FsrsGrade.EASY) else grade
 
         val initialD = defaultDifficulty(item.languageCode)
         val prevD = if (item.lastReviewMs == 0L) initialD else item.difficulty
         val prevS = if (item.lastReviewMs == 0L) 0.0 else item.stabilityDays
 
         // Update Difficulty (bounded 1.0..10.0)
-        val deltaD = when (grade) {
+        val deltaD = when (reviewGrade) {
             FsrsGrade.AGAIN -> 1.15
             FsrsGrade.HARD -> 0.45
             FsrsGrade.GOOD -> -0.15
@@ -64,11 +75,11 @@ object SpokenFsrsScheduler {
 
         // Update Stability (days)
         val nextS = when {
-            prevS <= 0.0 -> initialStabilityDays(grade)
-            grade == FsrsGrade.AGAIN -> max(0.4, prevS * 0.35)
-            !isCrossSession -> {
+            prevS <= 0.0 -> initialStabilityDays(reviewGrade)
+            reviewGrade == FsrsGrade.AGAIN -> max(0.4, prevS * 0.35)
+            !crossSession -> {
                 // FSRS-5 short-term same-day stability adjustment
-                val shortFactor = when (grade) {
+                val shortFactor = when (reviewGrade) {
                     FsrsGrade.HARD -> 0.85
                     FsrsGrade.GOOD -> 1.05
                     FsrsGrade.EASY -> 1.25
@@ -77,9 +88,10 @@ object SpokenFsrsScheduler {
                 max(0.5, prevS * shortFactor)
             }
             else -> {
+                val elapsedDays = (nowMs - item.lastReviewMs).toDouble() / MS_PER_DAY
                 val retrievability = retrievability(elapsedDays, prevS)
                 val difficultyFactor = (11.0 - nextD).coerceAtLeast(1.0)
-                val gradeMultiplier = when (grade) {
+                val gradeMultiplier = when (reviewGrade) {
                     FsrsGrade.HARD -> 0.75
                     FsrsGrade.GOOD -> 1.0
                     FsrsGrade.EASY -> 1.35
@@ -93,10 +105,10 @@ object SpokenFsrsScheduler {
         // Update MasteryStage & cold recall streak
         val nextStreak: Int
         val nextStage: MasteryStage
-        if (grade == FsrsGrade.AGAIN) {
+        if (reviewGrade == FsrsGrade.AGAIN) {
             nextStreak = 0
             nextStage = if (item.masteryStage == MasteryStage.NEW) MasteryStage.LEARNING else MasteryStage.CONSOLIDATING
-        } else if (isCrossSession && grade != FsrsGrade.HARD) {
+        } else if (crossSession && isColdWin(reviewGrade)) {
             nextStreak = item.coldRecallStreak + 1
             nextStage = if (nextStreak >= 2) MasteryStage.GRADUATED else MasteryStage.CONSOLIDATING
         } else {
@@ -107,7 +119,7 @@ object SpokenFsrsScheduler {
             }
         }
 
-        val intervalDays = computeIntervalDays(nextS, nextStage, grade)
+        val intervalDays = computeIntervalDays(nextS, nextStage, reviewGrade)
         val dueAtMs = nowMs + (intervalDays * MS_PER_DAY).toLong()
 
         val nextMedianOnset = when {

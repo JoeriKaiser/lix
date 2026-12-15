@@ -75,7 +75,7 @@ class AppContainer(appContext: Context) {
         clipPlayback = clipPlayer,
         audioCapture = audioCapture,
         onNonFatalError = { operation, error ->
-            Log.w(TAG, "ReplayFixCoordinator $operation failed: ${error.message}", error)
+            Log.w(TAG, "ReplayFixCoordinator $operation failed: ${error.javaClass.simpleName}")
         },
         onTelemetry = { message ->
             Log.i("ReplayFix", message)
@@ -106,9 +106,10 @@ class AppContainer(appContext: Context) {
         postSessionAnalyzer = postSessionAnalyzer,
         placementEvaluator = placementEvaluator,
         onNonFatalError = { operation, error ->
-            Log.w(TAG, "VoiceSessionController $operation failed: ${error.message}", error)
+            Log.w(TAG, "VoiceSessionController $operation failed: ${error.javaClass.simpleName}")
         },
         audioLifecycleDispatcher = audioLifecycleDispatcher,
+        onTelemetry = { message -> Log.i("LixCall", message) },
     )
 
     private fun loadMandarinPhonetics(context: Context): MandarinPhoneticsEngine = try {

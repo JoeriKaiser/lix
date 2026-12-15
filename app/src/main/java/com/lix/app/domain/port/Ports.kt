@@ -40,6 +40,18 @@ interface AudioCapturePort {
     fun stop()
 }
 
+/**
+ * [renderedMs] counts frames observed at the playback head since start. Discarded PCM does not count.
+ * [reliable] describes the cumulative duration, not whether the latest turn finished playing.
+ * [lastDrainNanos] is the System.nanoTime observation of a confirmed completed turn's drain.
+ * It is null if more audio is queued or the latest drain is interrupted or uncertain.
+ */
+data class PlaybackTiming(
+    val renderedMs: Long = 0L,
+    val lastDrainNanos: Long? = null,
+    val reliable: Boolean = false,
+)
+
 interface AudioPlaybackPort {
     val queuedChunks: StateFlow<Int>
 
@@ -48,6 +60,9 @@ interface AudioPlaybackPort {
 
     /** Signals that the server finished generating the current turn so playback can pause cleanly after draining. */
     fun markTurnComplete()
+
+    /** Read cached observations without querying hardware. Stop retains the total until the next start. */
+    fun timingSnapshot(): PlaybackTiming
 
     /** Immediately drops queued audio and flushes hardware output for low-latency barge-in. */
     fun flush()

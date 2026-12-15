@@ -50,22 +50,21 @@ class GeminiRestClient(
                 .build()
             try {
                 okHttpClient.newCall(request).execute().use { response ->
-                    val raw = response.body?.string().orEmpty()
                     if (!response.isSuccessful) {
-                        Log.w(logTag, "Gemini REST ($modelId) HTTP ${response.code}: ${raw.take(160)}")
+                        Log.w(logTag, "Gemini REST ($modelId) HTTP ${response.code}")
                         if (response.code == 404 || response.code == 429 || response.code in 500..599) {
                             return@use
                         }
                         return null
                     }
-                    val cleaned = extractCandidateJsonText(raw)
+                    val cleaned = extractCandidateJsonText(response.body?.string().orEmpty())
                     if (cleaned != null) {
                         return GeminiRestResponse(modelId = modelId, cleanedJsonText = cleaned)
                     }
-                    Log.w(logTag, "Gemini REST ($modelId) returned no candidate text: ${raw.take(200)}")
+                    Log.w(logTag, "Gemini REST ($modelId) returned no candidate text")
                 }
             } catch (e: Exception) {
-                Log.w(logTag, "Gemini REST ($modelId) failed: ${e.message}")
+                Log.w(logTag, "Gemini REST ($modelId) failed: ${e.javaClass.simpleName}")
             }
         }
         return null

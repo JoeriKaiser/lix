@@ -1,9 +1,9 @@
 package com.lix.app.phonetics
 
 import com.lix.app.domain.model.PitchFrame
+import com.lix.app.domain.model.ToneOutcome
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -35,8 +35,9 @@ class PitchContourAnalyzerTest {
 
         assertTrue("Expected standalone flat native clip to flag usedSpanFloor", nativeContour.usedSpanFloor)
         val comparison = requireNotNull(PitchContourAnalyzer.compare(userContour, nativeContour))
-        assertTrue("Correct Tone 1 must not falsely fail register check: ${comparison.diagnosis}", comparison.isGoodMatch)
-        assertEquals(0f, comparison.registerShift, 0.001f)
+        assertTrue("Matching level contours must not fail the shape check: ${comparison.diagnosis}", comparison.isGoodMatch)
+        assertNull(comparison.registerShift)
+        assertEquals(ToneOutcome.SHAPE_ONLY, comparison.outcome)
     }
 
     @Test
@@ -49,6 +50,10 @@ class PitchContourAnalyzerTest {
         val comparison = requireNotNull(PitchContourAnalyzer.compare(userContour, nativeContour))
 
         assertFalse("Flat Tone 1 should not pass as falling Tone 4", comparison.isGoodMatch)
+        assertEquals(ToneOutcome.SHAPE_MISMATCH, comparison.outcome)
+        val reverse = requireNotNull(PitchContourAnalyzer.compare(nativeContour, userContour))
+        assertEquals(ToneOutcome.SHAPE_MISMATCH, reverse.outcome)
+        assertTrue(reverse.diagnosis.contains("level"))
         assertTrue(
             "Expected falling-pitch guidance, got: ${comparison.diagnosis}",
             comparison.diagnosis.contains("drops", ignoreCase = true) ||
@@ -132,8 +137,9 @@ class PitchContourAnalyzerTest {
         val nativeContour = PitchContourAnalyzer.normalize(nativeFrames)
         val comparison = requireNotNull(PitchContourAnalyzer.compare(userContour, nativeContour))
 
-        assertEquals(0f, comparison.registerShift, 0.001f)
-        assertTrue("Expected accurate Tone 4 + neutral contour match, got: $comparison", comparison.isGoodMatch)
+        assertNull(comparison.registerShift)
+        assertEquals(ToneOutcome.SHAPE_ONLY, comparison.outcome)
+        assertTrue("Expected the falling shapes to match despite the neutral ending: $comparison", comparison.isGoodMatch)
 
         // Flat wrong-tone utterance must still fail shape check cleanly.
         val flatWrong = PitchContourAnalyzer.normalize(linearSweepFrames(150f, 152f, 24))
@@ -150,16 +156,167 @@ class PitchContourAnalyzerTest {
         val nativeSingleClip = PitchContourAnalyzer.normalize(nativeFrames)
         val comparison = requireNotNull(PitchContourAnalyzer.compare(userSpeakerCalibrated, nativeSingleClip))
 
-        assertEquals(0f, comparison.registerShift, 0.001f)
+        assertNull(comparison.registerShift)
+        assertEquals(ToneOutcome.SHAPE_ONLY, comparison.outcome)
     }
 
     @Test
-    fun `estimateSpeakerBoundsHz extracts P5-P95 across multi-turn frames`() {
-        val frames = linearSweepFrames(110f, 190f, 30)
-        val bounds = PitchContourAnalyzer.estimateSpeakerBoundsHz(frames)
-        assertNotNull(bounds)
-        assertTrue(bounds!!.first in 110f..120f)
+    fun `Session 29 recorded distances distinguish close shape from advisory height`() {
+        // Recorded decision inputs, not reconstructed audio or independent pronunciation labels.
+        // 为什么: the old combined check rejected both retries. With height supplied,
+        // both are shape matches with advice; the two selected clips per side leave height unknown.
+        assertEquals(ToneOutcome.SHAPE_MISMATCH, PitchContourAnalyzer.classify(1.03f, 1.03f))
+        assertEquals(ToneOutcome.SHAPE_MISMATCH, PitchContourAnalyzer.classify(1.03f, null))
+        for ((shape, shift) in listOf(0.55f to 1.03f, 0.64f to 1.39f)) {
+            assertEquals(ToneOutcome.HEIGHT_DIFFERENCE, PitchContourAnalyzer.classify(shape, shift))
+            assertEquals(ToneOutcome.SHAPE_ONLY, PitchContourAnalyzer.classify(shape, null))
+        }
+
+        // 你还好吗: the original was a shape mismatch and the retry was a shape match.
+        assertEquals(ToneOutcome.SHAPE_MISMATCH, PitchContourAnalyzer.classify(0.77f, 0.18f))
+        assertEquals(ToneOutcome.SHAPE_MISMATCH, PitchContourAnalyzer.classify(0.77f, null))
+        assertEquals(ToneOutcome.AGREEMENT, PitchContourAnalyzer.classify(0.39f, -0.34f))
+        assertEquals(ToneOutcome.SHAPE_ONLY, PitchContourAnalyzer.classify(0.39f, null))
+    }
+
+    @Test
+    fun `shape threshold and absolute register threshold remain inclusive`() {
+        assertEquals(ToneOutcome.AGREEMENT, PitchContourAnalyzer.classify(0.65f, -0.90f))
+        assertEquals(ToneOutcome.AGREEMENT, PitchContourAnalyzer.classify(0.65f, 0.90f))
+        assertEquals(ToneOutcome.HEIGHT_DIFFERENCE, PitchContourAnalyzer.classify(0.65f, -0.901f))
+        assertEquals(ToneOutcome.HEIGHT_DIFFERENCE, PitchContourAnalyzer.classify(0.65f, 0.901f))
+        assertEquals(ToneOutcome.SHAPE_MISMATCH, PitchContourAnalyzer.classify(0.651f, 0f))
+    }
+
+    @Test
+    fun `same rising shape in different parts of each speakers range gets a directional cue not rejection`() {
+        val lower = PitchContourAnalyzer.normalize(linearSweepFrames(110f, 130f, 24), 100f, 200f)
+        val higher = PitchContourAnalyzer.normalize(linearSweepFrames(264f, 312f, 24), 160f, 320f)
+        val up = requireNotNull(PitchContourAnalyzer.compare(lower, higher))
+        val down = requireNotNull(PitchContourAnalyzer.compare(higher, lower))
+        assertEquals(ToneOutcome.HEIGHT_DIFFERENCE, up.outcome)
+        assertEquals(ToneOutcome.HEIGHT_DIFFERENCE, down.outcome)
+        assertTrue(up.isGoodMatch && down.isGoodMatch)
+        assertTrue(up.diagnosis.contains("higher"))
+        assertTrue(down.diagnosis.contains("lower"))
+        assertEquals(0f, up.shapeError, 0.001f)
+        assertEquals(-requireNotNull(up.registerShift), requireNotNull(down.registerShift), 0.001f)
+
+        val identical = requireNotNull(PitchContourAnalyzer.compare(lower, lower))
+        assertEquals(ToneOutcome.AGREEMENT, identical.outcome)
+        assertEquals(0f, requireNotNull(identical.registerShift), 0.001f)
+    }
+
+    @Test
+    fun `calibration widths do not change the shape decision`() {
+        val learnerFrames = linearSweepFrames(200f, 140f, 24)
+        val referenceFrames = learnerFrames.map { it.copy(pitchHz = it.pitchHz * 1.5f) }
+        val learner = PitchContourAnalyzer.normalize(learnerFrames, 140f, 200f)
+        val reference = PitchContourAnalyzer.normalize(referenceFrames, 80f, 500f)
+        val flat = PitchContourAnalyzer.normalize(linearSweepFrames(200f, 200f, 24), 140f, 200f)
+
+        val calibrated = requireNotNull(PitchContourAnalyzer.compare(learner, reference))
+        val oneRange = requireNotNull(PitchContourAnalyzer.compare(learner, PitchContourAnalyzer.normalize(referenceFrames)))
+        assertTrue(calibrated.isGoodMatch)
+        assertTrue(oneRange.isGoodMatch)
+        assertEquals(0f, calibrated.shapeError, 0.001f)
+        assertEquals(calibrated.shapeError, oneRange.shapeError, 0.001f)
+        assertNull(oneRange.registerShift)
+        assertEquals(ToneOutcome.SHAPE_MISMATCH, requireNotNull(PitchContourAnalyzer.compare(flat, reference)).outcome)
+    }
+
+    @Test
+    fun `a recording above its calibrated range keeps its shape and does not widen the range`() {
+        val referenceFrames = linearSweepFrames(130f, 165f, 24)
+        val learnerFrames = referenceFrames.map { it.copy(pitchHz = it.pitchHz * 2f) }
+        val learner = PitchContourAnalyzer.normalize(learnerFrames, 100f, 200f)
+        val reference = PitchContourAnalyzer.normalize(referenceFrames, 100f, 200f)
+
+        val comparison = requireNotNull(PitchContourAnalyzer.compare(learner, reference))
+        assertEquals(200f, learner.maxHz, 0f)
+        assertEquals(0f, comparison.shapeError, 0.001f)
+        assertEquals(ToneOutcome.HEIGHT_DIFFERENCE, comparison.outcome)
+        assertTrue(requireNotNull(comparison.registerShift) > 0.90f)
+        assertTrue(comparison.isGoodMatch)
+    }
+
+    @Test
+    fun `sandhi rise followed by a low dip and neutral ending matches across voices`() {
+        // 你好吗: surface ní hǎo ma, not the dictionary sequence of two full third tones.
+        val surface = linearSweepFrames(130f, 180f, 12) + linearSweepFrames(145f, 110f, 8) +
+            linearSweepFrames(110f, 150f, 8) + linearSweepFrames(143f, 140f, 6)
+        val reference = PitchContourAnalyzer.normalize(surface)
+        val learner = PitchContourAnalyzer.normalize(surface.map { it.copy(pitchHz = it.pitchHz * 1.6f) })
+        val result = requireNotNull(PitchContourAnalyzer.compare(learner, reference))
+        assertTrue(result.isGoodMatch)
+        assertEquals(ToneOutcome.SHAPE_ONLY, result.outcome)
+        val flat = PitchContourAnalyzer.normalize(linearSweepFrames(140f, 140f, 32))
+        val mismatch = requireNotNull(PitchContourAnalyzer.compare(flat, reference))
+        assertEquals(ToneOutcome.SHAPE_MISMATCH, mismatch.outcome)
+        assertFalse(mismatch.diagnosis.contains("third tone", ignoreCase = true))
+    }
+
+    @Test
+    fun `brief sparse noisy and mostly creaky clips abstain on either side`() {
+        val clear = PitchContourAnalyzer.normalize(linearSweepFrames(240f, 150f, 24))
+        val sparse = List(80) { i -> PitchFrame(i * 16, 160f, if (i % 5 == 0) 0.9f else 0.1f) }
+        val noisy = List(24) { i -> PitchFrame(i * 16, if (i % 2 == 0) 150f else 210f, 0.95f) }
+        val noisyAcrossGaps = List(48) { i ->
+            PitchFrame(i * 16, if (i % 4 == 0) 150f else 210f, if (i % 2 == 0) 0.95f else 0.1f)
+        }
+        val fry = linearSweepFrames(230f, 220f, 14) + linearSweepFrames(90f, 85f, 10)
+        val samples = listOf(
+            linearSweepFrames(160f, 150f, 5) to "too_few_voiced",
+            sparse to "sparse_voicing",
+            noisy to "unstable_pitch",
+            noisyAcrossGaps to "unstable_pitch",
+            fry to "octave_noise",
+        )
+        for ((frames, reason) in samples) {
+            val uncertain = PitchContourAnalyzer.normalize(frames)
+            assertFalse(uncertain.isReliable)
+            assertEquals(reason, uncertain.abstentionReason)
+            assertNull(PitchContourAnalyzer.compare(uncertain, clear))
+            assertNull(PitchContourAnalyzer.compare(clear, uncertain))
+        }
+        val invalid = clear.copy(points = clear.points + Float.NaN)
+        assertNull(PitchContourAnalyzer.compare(invalid, clear))
+        assertNull(PitchContourAnalyzer.compare(clear, invalid))
+    }
+
+    @Test
+    fun `silent padding around one clear utterance does not dilute voiced support`() {
+        val silence = List(100) { PitchFrame(it * 16, 0f, 0f) }
+        val spoken = linearSweepFrames(210f, 140f, 18)
+        val padded = PitchContourAnalyzer.normalize(silence + spoken + silence)
+        assertTrue(padded.isReliable)
+        assertEquals(spoken.size, padded.voicedFrameCount)
+        assertEquals(PitchContourAnalyzer.normalize(spoken).points, padded.points)
+    }
+
+    @Test
+    fun `calibration needs at least three usable clips from one voice and a wide enough range`() {
+        val first = linearSweepFrames(110f, 130f, 24)
+        val second = linearSweepFrames(130f, 160f, 24)
+        val third = linearSweepFrames(160f, 190f, 24)
+        val unreliable = linearSweepFrames(350f, 420f, 4)
+        val selected = PitchContourAnalyzer.calibrate(listOf(first, second, unreliable))
+        assertEquals(2, selected.usableClipCount)
+        assertNull(selected.boundsHz)
+
+        val varied = PitchContourAnalyzer.calibrate(listOf(first, second, third, unreliable))
+        assertEquals(3, varied.usableClipCount)
+        val bounds = requireNotNull(varied.boundsHz)
+        assertTrue(bounds.first in 110f..120f)
         assertTrue(bounds.second in 180f..190f)
+
+        val narrow = PitchContourAnalyzer.calibrate(listOf(first, first, first))
+        assertNull(narrow.boundsHz)
+        val flat = PitchContourAnalyzer.normalize(first, speakerMinHz = 110f, speakerMaxHz = 130f)
+        val calibrated = PitchContourAnalyzer.normalize(third, bounds.first, bounds.second)
+        assertTrue(flat.usedSpanFloor)
+        assertNull(requireNotNull(PitchContourAnalyzer.compare(flat, calibrated)).registerShift)
+        assertNull(requireNotNull(PitchContourAnalyzer.compare(calibrated, flat)).registerShift)
     }
 
     private fun linearSweepFrames(startHz: Float, endHz: Float, count: Int): List<PitchFrame> =

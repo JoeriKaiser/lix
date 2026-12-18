@@ -38,7 +38,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -118,12 +120,16 @@ class CallViewModel(
         SettingsSnapshot(lang, bridge, level, key, modelAndVoice.first, modelAndVoice.second)
     }
 
+    private val uiMetricsFlow = controller.metrics
+        .map { AudioMetrics(inputLevel = it.inputLevel, aecActive = it.aecActive) }
+        .distinctUntilChanged()
+
     private val sessionFlow = combine(
         controller.callState,
         controller.transcript,
         controller.isMuted,
         controller.isSpeakerphone,
-        controller.metrics,
+        uiMetricsFlow,
     ) { state, entries, muted, speaker, metrics ->
         SessionSnapshot(state, entries, muted, speaker, metrics)
     }
@@ -169,12 +175,6 @@ class CallViewModel(
         val skills = data?.skills.orEmpty()
         val episodes = data?.episodes.orEmpty()
         val progress = data?.progress.orEmpty()
-        val now = System.currentTimeMillis()
-        val graduated = skills.count { it.masteryStage == MasteryStage.GRADUATED }
-        val active = skills.count { it.masteryStage != MasteryStage.NEW }
-        val due = skills.count { it.masteryStage != MasteryStage.NEW && it.dueAtMs in 1L..now }
-        val nextUp = selectNextUpEpisode(episodes, progress)
-        val completedEpisodes = episodes.count { (progress[it.id]?.completedCount ?: 0) > 0 }
         CallUiState(
             callState = session.state,
             selectedLanguage = cfg.language,
@@ -193,13 +193,13 @@ class CallViewModel(
             latestScorecard = data?.scorecard,
             episodes = episodes,
             episodeProgress = progress,
-            nextUpEpisode = nextUp,
-            completedEpisodeCount = completedEpisodes,
+            nextUpEpisode = data?.nextUpEpisode,
+            completedEpisodeCount = data?.completedEpisodeCount ?: 0,
             practiceDays = data?.practiceDays.orEmpty(),
             skillItems = skills,
-            graduatedSkillCount = graduated,
-            activeSkillCount = active,
-            dueReviewCount = due,
+            graduatedSkillCount = data?.graduatedSkillCount ?: 0,
+            activeSkillCount = data?.activeSkillCount ?: 0,
+            dueReviewCount = data?.dueReviewCount ?: 0,
             hasApiKey = cfg.apiKey.isNotBlank(),
             apiKey = cfg.apiKey,
             modelId = cfg.modelId,
@@ -414,15 +414,24 @@ class CallViewModel(
         historyRefresh?.cancel()
         historyRefresh = viewModelScope.launch {
             val sinceIso = LocalDate.now().minusDays(27).format(DateTimeFormatter.ISO_LOCAL_DATE)
+            val episodes = episodeCatalog.getEpisodes(lang)
+            val skills = loadLogged("skill items") { repository.getSkillItems(lang) }.orEmpty()
+            val progress = loadLogged("episode progress") { repository.getEpisodeProgress(lang) }.orEmpty()
+            val now = System.currentTimeMillis()
             history.value = HistorySnapshot(
                 language = lang,
-                episodes = episodeCatalog.getEpisodes(lang),
+                episodes = episodes,
                 sessions = loadLogged("recent sessions") { repository.getRecentSessions(lang, limit = 15) }.orEmpty(),
                 memory = loadLogged("learner memory") { repository.getLearnerMemory(lang) },
                 scorecard = loadLogged("latest scorecard") { repository.getLatestScorecard(lang) },
-                skills = loadLogged("skill items") { repository.getSkillItems(lang) }.orEmpty(),
-                progress = loadLogged("episode progress") { repository.getEpisodeProgress(lang) }.orEmpty(),
+                skills = skills,
+                progress = progress,
                 practiceDays = loadLogged("practice days") { repository.getPracticeDays(lang, sinceDateIso = sinceIso) }.orEmpty(),
+                nextUpEpisode = selectNextUpEpisode(episodes, progress),
+                completedEpisodeCount = episodes.count { (progress[it.id]?.completedCount ?: 0) > 0 },
+                graduatedSkillCount = skills.count { it.masteryStage == MasteryStage.GRADUATED },
+                activeSkillCount = skills.count { it.masteryStage != MasteryStage.NEW },
+                dueReviewCount = skills.count { it.masteryStage != MasteryStage.NEW && it.dueAtMs in 1L..now },
             )
         }
     }
@@ -455,6 +464,11 @@ class CallViewModel(
         val skills: List<SkillItem>,
         val progress: Map<String, EpisodeProgressRecord>,
         val practiceDays: List<PracticeDayRecord>,
+        val nextUpEpisode: EpisodeDefinition?,
+        val completedEpisodeCount: Int,
+        val graduatedSkillCount: Int,
+        val activeSkillCount: Int,
+        val dueReviewCount: Int,
     )
 
     private data class SessionSnapshot(

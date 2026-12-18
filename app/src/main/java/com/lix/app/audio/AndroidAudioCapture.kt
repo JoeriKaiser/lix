@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 
 /**
  * Low-latency 16 kHz mono 16-bit PCM capture using Android's VOICE_COMMUNICATION pipeline
@@ -70,6 +71,8 @@ class AndroidAudioCapture : AudioCapturePort {
                     // Reused fixed 20 ms frame buffer avoids GC churn on the audio capture thread.
                     val frameBuffer = ByteArray(AudioConfig.INPUT_FRAME_BYTES)
                     var smoothedLevel = 0f
+                    var lastEmittedLevel = 0f
+                    var framesSinceLevelEmit = 0
                     var consecutiveErrors = 0
 
                     while (running.get()) {
@@ -83,7 +86,17 @@ class AndroidAudioCapture : AudioCapturePort {
                             consecutiveErrors = 0
                             val rms = PcmSignalProcessor.computeNormalizedRms(frameBuffer, bytesRead)
                             smoothedLevel = (smoothedLevel * 0.65f) + (rms * 0.35f)
-                            _inputLevel.value = smoothedLevel
+                            framesSinceLevelEmit += 1
+                            if (framesSinceLevelEmit >= METER_EMIT_STRIDE_FRAMES) {
+                                framesSinceLevelEmit = 0
+                                val nextLevel = if (smoothedLevel < METER_ZERO_FLOOR) 0f else smoothedLevel
+                                if (abs(nextLevel - lastEmittedLevel) >= METER_MIN_DELTA ||
+                                    (nextLevel == 0f && lastEmittedLevel != 0f)
+                                ) {
+                                    lastEmittedLevel = nextLevel
+                                    _inputLevel.value = nextLevel
+                                }
+                            }
                             onFrame(frameBuffer, bytesRead)
                         } else if (bytesRead < 0) {
                             consecutiveErrors += 1
@@ -179,5 +192,8 @@ class AndroidAudioCapture : AudioCapturePort {
         private const val ERROR_BACKOFF_MS = 20L
         private const val ERROR_LOG_STRIDE = 25
         private const val MAX_CONSECUTIVE_READ_ERRORS = 50
+        private const val METER_EMIT_STRIDE_FRAMES = 3
+        private const val METER_MIN_DELTA = 0.005f
+        private const val METER_ZERO_FLOOR = 0.003f
     }
 }

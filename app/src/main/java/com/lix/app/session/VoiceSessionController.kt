@@ -740,7 +740,10 @@ class VoiceSessionController(
                 emit = emitCapturedFrame,
                 onStreamEnded = endCapturedStream,
             )
-            _framesGated.value = silenceGate.gatedFrameCount
+            val gatedCount = silenceGate.gatedFrameCount
+            if (gatedCount == 1L || gatedCount % 15L == 0L) {
+                _framesGated.value = gatedCount
+            }
         } else {
             if (userSpeakingFlag.get()) {
                 turnAudioBuffer.append(buffer, length)

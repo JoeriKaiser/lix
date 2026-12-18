@@ -252,7 +252,7 @@ class MandarinPhoneticsEngine(
                 "一" -> {
                     val prev = raw.getOrNull(i - 1)?.hanzi
                     val next = raw[i + 1].hanzi
-                    val isLiteralOne = prev in YI_LITERAL_PREFIXES || next == "一"
+                    val isLiteralOne = prev in YI_LITERAL_PREFIXES || next in YI_LITERAL_NEXT_DIGITS
                     if (!isLiteralOne) {
                         when {
                             nextTone == 4 || (nextTone == 5 && next == "个") -> surfaceTones[i] = 2
@@ -382,6 +382,9 @@ class MandarinPhoneticsEngine(
 
         private val YI_LITERAL_PREFIXES = setOf(
             "第", "十", "二", "三", "四", "五", "六", "七", "八", "九", "零", "期", "初", "一",
+        )
+        private val YI_LITERAL_NEXT_DIGITS = setOf(
+            "零", "〇", "一", "二", "三", "四", "五", "六", "七", "八", "九",
         )
 
         private fun detectBassettiWarning(rawBase: String, surfacePinyin: String): String? = when {

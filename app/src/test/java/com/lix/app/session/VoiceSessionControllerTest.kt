@@ -5,7 +5,6 @@ import com.lix.app.data.StarterCurriculum
 import com.lix.app.domain.model.BridgeLanguage
 import com.lix.app.domain.model.CallState
 import com.lix.app.domain.model.EpisodeDefinition
-import com.lix.app.domain.model.EpisodeProgressRecord
 import com.lix.app.domain.model.LearnerMemory
 import com.lix.app.domain.model.MasteryStage
 import com.lix.app.domain.model.PlacementResult
@@ -35,6 +34,7 @@ import com.lix.app.domain.port.SessionRepository
 import com.lix.app.domain.port.TurnAuditVerdict
 import com.lix.app.domain.port.TurnAuditorPort
 import com.lix.app.domain.port.VoiceSessionTransport
+import com.lix.app.fakes.InMemorySessionRepository
 import com.lix.app.pedagogy.PedagogicalDirector
 import com.lix.app.phonetics.MandarinPhoneticsEngine
 import kotlinx.coroutines.CompletableDeferred
@@ -878,6 +878,62 @@ class VoiceSessionControllerTest {
         })
     }
 
+    @Test
+    fun controllerRepositorySummaryFallback() = runTest {
+        com.lix.app.data.checkSummaryFallback(FakeSessionRepository())
+    }
+
+    @Test
+    fun structuredMemoryTakesPrecedenceOverOriginalSummary() = runTest {
+        val call = ControllerCall(this, listOf(skill("我很累").reviewed()))
+        val language = TargetLanguage.MANDARIN
+        call.repo.saveSession(com.lix.app.fakes.testSessionRecord(summary = "fallback-only"))
+        call.repo.saveLearnerMemory(LearnerMemory(language.code, strugglePoints = listOf("我很累")))
+        call.start()
+        val prompt = checkNotNull(call.transport.lastConfig).systemInstruction
+        assertTrue("Revisit these practiced phrases if they fit: 我很累" in prompt)
+        assertFalse("fallback-only" in prompt)
+        call.end(1_000)
+    }
+
+    @Test
+    fun tutorCompletionDuringLearnerSpeechObservesWithoutSteering() = runTest {
+        for (overlap in listOf(false, true)) {
+            val call = ControllerCall(this, emptyList())
+            call.start()
+            call.emit(1_000, TransportEvent.OutputTranscriptDelta("地铁站见！ Super, alors ?"))
+            if (overlap) call.emit(1_100, TransportEvent.VoiceActivity(true))
+            call.emit(1_200, TransportEvent.TurnComplete)
+            val trace = "overlap=$overlap output@1000 speech@1100 complete@1200"
+            assertEquals(trace, if (overlap) 0 else 1, call.transport.sentDirectorDirectives.size)
+            assertEquals(trace, 1, call.telemetry.count { it.startsWith("[coverage]") })
+            if (overlap) {
+                assertTrue(trace, "[steer] skip reason=busy" in call.telemetry)
+                call.emit(1_400, TransportEvent.VoiceActivity(false))
+                assertTrue(trace, call.transport.sentDirectorDirectives.isEmpty())
+            }
+            call.end(2_000)
+        }
+    }
+
+    @Test
+    fun startupFailureReleasesHardwareAndAllowsAnotherCall() = runTest {
+        val call = ControllerCall(this, emptyList())
+        call.capture.failOnce = true
+        call.controller.startSession(TargetLanguage.MANDARIN, ProficiencyLevel.ZERO)
+        advanceUntilIdle()
+        assertTrue(call.controller.callState.value is CallState.Error)
+        assertFalse(call.routing.acquired)
+        assertFalse(call.playback.started)
+        assertFalse(call.service.running)
+        assertTrue(call.repo.saved.isEmpty())
+        call.controller.dismissError()
+        call.start()
+        assertTrue(call.capture.started && call.playback.started && call.service.running)
+        call.end(1_000)
+        assertFalse(call.capture.started || call.playback.started || call.service.running || call.routing.acquired)
+    }
+
     private class ControllerCall(
         private val scope: TestScope,
         skills: List<SkillItem>,
@@ -889,7 +945,8 @@ class VoiceSessionControllerTest {
         val routing = FakeAudioRouting()
         val repo = FakeSessionRepository(skills)
         val telemetry = mutableListOf<String>()
-        private val capture = FakeAudioCapture()
+        val capture = FakeAudioCapture()
+        val service = FakeCallService()
         private val dispatcher = StandardTestDispatcher(scope.testScheduler)
         private val voicedPcm = ByteArray(640) { 0x20 }
         private var offsetMs = 0L
@@ -900,7 +957,7 @@ class VoiceSessionControllerTest {
             transport = transport,
             repository = repo,
             preferences = FakePreferences(apiKey = "test-key", silenceGate = gateEnabled),
-            callService = FakeCallService(),
+            callService = service,
             director = PedagogicalDirector(phonetics) { telemetry.add(it) },
             turnAuditor = auditor,
             postSessionAnalyzer = FakeAnalyzer(),
@@ -1013,10 +1070,15 @@ class VoiceSessionControllerTest {
         override val inputLevel: StateFlow<Float> = MutableStateFlow(0f)
         override val isAecActive: StateFlow<Boolean> = MutableStateFlow(true)
         var started = false
+        var failOnce = false
         private var callback: ((ByteArray, Int) -> Unit)? = null
 
         override fun start(onFrame: (buffer: ByteArray, length: Int) -> Unit) {
             started = true
+            if (failOnce) {
+                failOnce = false
+                error("capture unavailable")
+            }
             callback = onFrame
         }
 
@@ -1114,10 +1176,9 @@ class VoiceSessionControllerTest {
 
     private class FakeSessionRepository(
         private val customSkills: List<SkillItem>? = null,
-    ) : SessionRepository {
-        override val dataVersion = MutableStateFlow(0L)
+        private val store: InMemorySessionRepository = InMemorySessionRepository(),
+    ) : SessionRepository by store {
         val saved = mutableListOf<SessionRecord>()
-        var learnerMemory: LearnerMemory? = null
         val scorecards = mutableListOf<SessionScorecard>()
         val latestScorecard: SessionScorecard? get() = scorecards.lastOrNull()
         val upsertedSkills = mutableListOf<SkillItem>()
@@ -1130,37 +1191,33 @@ class VoiceSessionControllerTest {
             val gate = nextSaveGate
             nextSaveGate = null
             gate?.await()
-            val id = (saved.size + 1).toLong()
+            val id = store.saveSession(record)
             saved.add(record.copy(id = id))
-            dataVersion.value += 1L
             return id
         }
 
-        override suspend fun updateSessionAnnotatedSummary(sessionId: Long, annotatedSummary: String) {
-            val idx = saved.indexOfFirst { it.id == sessionId }
-            if (idx >= 0) saved[idx] = saved[idx].copy(annotatedSummary = annotatedSummary)
+        override suspend fun saveSessionScorecard(scorecard: SessionScorecard) {
+            store.saveSessionScorecard(scorecard)
+            scorecards.add(scorecard)
         }
 
-        override suspend fun saveSessionScorecard(scorecard: SessionScorecard) { scorecards.add(scorecard) }
-        override suspend fun getLatestScorecard(language: TargetLanguage): SessionScorecard? = latestScorecard
-        override suspend fun getRecentSessions(language: TargetLanguage, limit: Int): List<SessionRecord> =
-            saved.filter { it.languageCode == language.code }.takeLast(limit).reversed()
-        override suspend fun getSessionCount(language: TargetLanguage): Int =
-            saved.count { it.languageCode == language.code }
-        override suspend fun getLatestSummary(language: TargetLanguage): String? =
-            saved.lastOrNull { it.languageCode == language.code }?.summary
-        override suspend fun getLearnerMemory(language: TargetLanguage): LearnerMemory? =
-            learnerMemory?.takeIf { it.languageCode == language.code }
-        override suspend fun saveLearnerMemory(memory: LearnerMemory) { learnerMemory = memory }
         override suspend fun getSkillItems(language: TargetLanguage): List<SkillItem> =
-            customSkills ?: StarterCurriculum.seedItems().filter { it.languageCode == language.code }
-        override suspend fun upsertSkillItems(items: List<SkillItem>) { upsertedSkills.addAll(items) }
-        override suspend fun recordPracticeDay(dateIso: String, language: TargetLanguage, coldRecalls: Int, repairedErrors: Int, spokenSeconds: Int) {
+            customSkills ?: store.getSkillItems(language)
+
+        override suspend fun upsertSkillItems(items: List<SkillItem>) {
+            store.upsertSkillItems(items)
+            upsertedSkills.addAll(items)
+        }
+
+        override suspend fun recordPracticeDay(
+            dateIso: String, language: TargetLanguage, coldRecalls: Int, repairedErrors: Int, spokenSeconds: Int,
+        ) {
+            store.recordPracticeDay(dateIso, language, coldRecalls, repairedErrors, spokenSeconds)
             practiceDays.add(PracticeDayRecord(dateIso, language.code, coldRecalls, repairedErrors, spokenSeconds))
         }
-        override suspend fun getPracticeDays(language: TargetLanguage, sinceDateIso: String): List<PracticeDayRecord> = practiceDays
-        override suspend fun getEpisodeProgress(language: TargetLanguage): Map<String, EpisodeProgressRecord> = emptyMap()
+
         override suspend fun recordEpisodeCompleted(episodeId: String, language: TargetLanguage, nowMs: Long) {
+            store.recordEpisodeCompleted(episodeId, language, nowMs)
             completedEpisodes.add(episodeId)
         }
     }

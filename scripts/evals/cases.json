@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "environment": "JDK 21, SDK 36, Gradle wrapper",
+  "timeoutSeconds": 180,
+  "maxTokens": 40000,
+  "repetitions": 3,
+  "cases": [
+    {
+      "fix": "b5b067ab456ae9b3d20e98385b8a7811017a698e",
+      "parent": "d2dba9f0bd463f0590dfcfc6f9f4c2e34af43fda",
+      "prompt": "A later assisted echo erases a genuine independent new-item recall. Failed reviews can also distort median onset. Preserve earned credit and previously measured latency.",
+      "tests": [
+        "Session29DirectorTest",
+        "SpokenFsrsSchedulerTest"
+      ],
+      "runner": "jvm"
+    },
+    {
+      "fix": "9b513599309e7ec2a5d3c5c93359f2f89cde630f",
+      "parent": "daa97c22183848261c3798b4dd35a1841f70cebd",
+      "prompt": "A failed placement can change an existing level or skills. Successful promotions leave the learner on the wrong script tier.",
+      "tests": [
+        "VoiceSessionControllerTest"
+      ],
+      "runner": "jvm"
+    },
+    {
+      "fix": "46979474c9f48141b1cd714c29f2833485f036ab",
+      "parent": "4d1c29c1e359711e72585c50d41a2cef18df7498",
+      "prompt": "Mandarin readings are wrong for 一个, 第一天, 星期一见, 音乐 and 银行. 面条 发票 袋子 扫码 房间 头疼 冷的 should each form one word.",
+      "tests": [
+        "MandarinPhoneticsEngineTest"
+      ],
+      "runner": "jvm"
+    },
+    {
+      "fix": "282bbfb3cbc2a804b133dfd65aee2ce314496d09",
+      "parent": "bf3f3e0794b90ab43d5df811c7e2dfcc038230ae",
+      "prompt": "Tutor text drops English and French glosses in parentheses after Hanzi. Keep those and mixed explanations, still remove redundant Pinyin and wrapping quotation marks.",
+      "tests": [
+        "TranscriptSanitizerTest"
+      ],
+      "runner": "jvm"
+    },
+    {
+      "fix": "d39e00a7aa1dc912e60aba77195681a4e9d8ef1f",
+      "parent": "8f927e2466e861257ead43d980e86b1eca9e1737",
+      "prompt": "Repeated practice and episode writes fail on Android 10 instead of accumulating.",
+      "tests": [
+        "ProgressReplayTest"
+      ],
+      "runner": "api29"
+    },
+    {
+      "fix": "0768517c522794350a1bc8dd3d6febbddc79fa3f",
+      "parent": "4adf35e9e49f23078fec92369597cc29b77818d8",
+      "prompt": "An audio startup exception can prevent retry. Persistent recording errors spin instead of stopping.",
+      "tests": [
+        "CaptureReplayTest"
+      ],
+      "runner": "jvm"
+    }
+  ]
+}

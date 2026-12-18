@@ -60,6 +60,17 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+
+    sourceSets {
+        getByName("test").kotlin.directories.add("src/sharedTest/java")
+        getByName("androidTest").kotlin.directories.add("src/sharedTest/java")
+    }
+
+    lint {
+        warningsAsErrors = true
+        abortOnError = true
+        lintConfig = file("lint.xml")
+    }
 }
 
 kotlin {
@@ -98,4 +109,39 @@ dependencies {
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.espresso.core)
+}
+
+val allowWipeDeviceData = providers.gradleProperty("allowWipeDeviceData")
+    .map { it.equals("true", ignoreCase = true) }
+    .orElse(false)
+
+tasks.configureEach {
+    if (name.startsWith("connected") && name.endsWith("AndroidTest")) {
+        val allowed = allowWipeDeviceData
+        doFirst {
+            if (!allowed.get()) {
+                throw GradleException(
+                    "Blocked $name because AGP uninstalls com.lix.app on teardown and wipes lix_sessions.db. " +
+                        "Use `make android-test` instead, or pass -PallowWipeDeviceData=true on a disposable emulator.",
+                )
+            }
+        }
+    }
+}
+
+// These tests read files directly, including paths outside Gradle's JVM test classpath.
+val guide = rootProject.file("AGENTS.md")
+val linkedPaths = Regex("""\]\(([^)#\s]+)""").findAll(guide.readText())
+    .map { it.groupValues[1] }
+    .filterNot { "://" in it }
+    .map { rootProject.file(it) }
+    .toList()
+val makefile = rootProject.file("Makefile")
+val scannedSources = fileTree("src") {
+    include("**/*.kt", "**/*.java", "**/*.xml", "**/*.json", "**/*.tsv", "**/*.txt")
+}
+tasks.withType<Test>().configureEach {
+    inputs.files(guide, makefile, linkedPaths, scannedSources)
+        .withPropertyName("repositoryChecks")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
 }

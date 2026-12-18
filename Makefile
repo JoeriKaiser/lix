@@ -2,7 +2,7 @@
 # Lix - Development & Verification Targets
 # ==============================================================================
 
-.PHONY: help dev dev-install dev-run test lint check android-test audit-call audit-list logcat logcat-clear clean
+.PHONY: help dev dev-install dev-run test lint check backup-db android-test audit-call audit-list logcat logcat-clear clean
 
 help:
 	@echo "Lix targets:"
@@ -11,8 +11,9 @@ help:
 	@echo "  make dev-run      - Build, install, and launch Lix on connected device"
 	@echo "  make test         - Run JVM unit tests"
 	@echo "  make lint         - Run Android Lint on debug variant"
-	@echo "  make check        - Build debug APK, run unit tests, and run lint"
-	@echo "  make android-test - Run instrumentation tests without uninstalling app data"
+	@echo "  make check        - Build debug APK, run JVM and Python tests, and run lint"
+	@echo "  make backup-db    - Back up lix_sessions.db (+WAL/SHM) from device to .backups/"
+	@echo "  make android-test - Back up device DB and run instrumentation tests safely"
 	@echo "  make audit-call   - Pull last call scorecard and logcat telemetry via adb"
 	@echo "  make audit-list   - List the 10 most recent saved calls via adb"
 	@echo "  make logcat       - Stream live Lix call and director telemetry"
@@ -36,12 +37,16 @@ lint:
 
 check:
 	./gradlew assembleDebug testDebugUnitTest lintDebug
+	python3 -B -m unittest discover -s scripts -p 'test_*.py'
 
-android-test:
+backup-db:
+	python3 ./scripts/backup_device_db.py
+
+android-test: backup-db
 	./gradlew assembleDebug assembleDebugAndroidTest
 	adb install -r app/build/outputs/apk/debug/app-debug.apk
 	adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-	adb shell am instrument -w com.lix.app.test/androidx.test.runner.AndroidJUnitRunner
+	python3 -B scripts/instrument.py
 
 audit-call:
 	python3 ./scripts/audit_last_call.py

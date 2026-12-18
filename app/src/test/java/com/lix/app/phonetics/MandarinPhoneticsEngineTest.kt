@@ -119,4 +119,31 @@ class MandarinPhoneticsEngineTest {
             com.lix.app.ui.sanitizeMandarinDisplayText("Now tell me, do you want it \"热的\" (rè de), meaning hot, or \"冰的\" (bīng de), meaning iced?"),
         )
     }
+
+    @Test
+    fun `handles yi sandhi before neutral ge, keeps literal ordinals, and segments starter words and polyphones`() {
+        val engine = loadRealEngine()
+
+        val yige = engine.annotate("一个").single() as AnnotatedSegment.MandarinRun
+        assertEquals("yí ge", yige.surfacePinyin)
+        assertEquals(2, yige.syllables[0].surfaceTone)
+
+        val firstDay = engine.annotate("第一天").single() as AnnotatedSegment.MandarinRun
+        assertEquals("dì yī tiān", firstDay.surfacePinyin)
+        assertEquals(1, firstDay.syllables[1].surfaceTone)
+
+        val monday = engine.annotate("星期一见").single() as AnnotatedSegment.MandarinRun
+        assertEquals(1, monday.syllables[2].surfaceTone)
+
+        val music = engine.annotate("音乐").single() as AnnotatedSegment.MandarinRun
+        assertEquals("yīn yuè", music.surfacePinyin)
+
+        val bank = engine.annotate("银行").single() as AnnotatedSegment.MandarinRun
+        assertEquals("yín háng", bank.surfacePinyin)
+
+        for (word in listOf("面条", "发票", "袋子", "扫码", "房间", "头疼", "冷的")) {
+            val run = engine.annotate(word).single() as AnnotatedSegment.MandarinRun
+            assertEquals("Expected $word to stay a single segmented word", 1, run.words.size)
+        }
+    }
 }

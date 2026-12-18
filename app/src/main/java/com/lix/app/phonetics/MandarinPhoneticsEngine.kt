@@ -147,6 +147,12 @@ class MandarinPhoneticsEngine(
 
     internal fun isPinyinSyllable(unit: String): Boolean = unit in PINYIN_SYLLABLES
 
+    /** Returns true when [text] syllabifies completely into valid Mandarin Pinyin syllables. */
+    fun isPinyinText(text: String): Boolean {
+        val units = matchingUnits(text)
+        return units.isNotEmpty() && units.all { it.isNotEmpty() && isPinyinSyllable(it) }
+    }
+
     /** Align the authored pronunciation with the Hanzi, using the lexicon to resolve ambiguity. */
     internal fun matchingReading(hanzi: String, phonetic: String): List<String> {
         val written = matchingUnits(phonetic)

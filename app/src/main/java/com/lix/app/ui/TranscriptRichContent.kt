@@ -124,7 +124,7 @@ fun ProgressiveTranscriptContent(
         return
     }
 
-    val cleanedText = remember(entry.text) { sanitizeMandarinDisplayText(entry.text) }
+    val cleanedText = remember(entry.text, phonetics) { sanitizeMandarinDisplayText(entry.text, phonetics) }
     val segments = remember(cleanedText) { phonetics.annotate(cleanedText) }
     val warnings = remember(segments) {
         segments.filterIsInstance<AnnotatedSegment.MandarinRun>()
@@ -318,14 +318,29 @@ private fun ToneContourGlyph(
 }
 
 private val QUOTED_HANZI_REGEX = Regex("[\"“”]([\\u4E00-\\u9FFF\\u3400-\\u4DBF，。！？、]+)[\"“”]")
-private val REDUNDANT_PINYIN_AFTER_HANZI_REGEX =
-    Regex("([\\u4E00-\\u9FFF\\u3400-\\u4DBF])\\s*\\([A-Za-zāáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜü\\s'’-]{1,40}\\)")
+private val PAREN_AFTER_HANZI_REGEX =
+    Regex("([\\u4E00-\\u9FFF\\u3400-\\u4DBF])\\s*\\(([^()]{1,40})\\)")
+private val PINYIN_ONLY_PAREN_REGEX =
+    Regex("^[A-Za-z0-5āáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜü\\s'’]+$")
+private val PINYIN_TONE_MARKER_REGEX =
+    Regex("[āáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜü]|[A-Za-z]+[1-5](?:\\b|(?=[A-Za-z]))")
 
 /**
  * Removes quotes wrapping Hanzi runs (the word chip already delimits them, preventing orphan quotes)
- * and strips redundant inline parenthetical Pinyin after Hanzi (already shown on the chip).
+ * and strips redundant inline parenthetical Pinyin after Hanzi while preserving English/French glosses.
  */
-internal fun sanitizeMandarinDisplayText(text: String): String {
+internal fun sanitizeMandarinDisplayText(
+    text: String,
+    phonetics: MandarinPhoneticsEngine? = null,
+): String {
     val unquoted = QUOTED_HANZI_REGEX.replace(text, "$1")
-    return REDUNDANT_PINYIN_AFTER_HANZI_REGEX.replace(unquoted, "$1")
+    return PAREN_AFTER_HANZI_REGEX.replace(unquoted) { match ->
+        val hanzi = match.groupValues[1]
+        val inner = match.groupValues[2].trim()
+        val isRedundantPinyin = inner.isNotEmpty() &&
+            PINYIN_ONLY_PAREN_REGEX.matches(inner) &&
+            PINYIN_TONE_MARKER_REGEX.containsMatchIn(inner) &&
+            (phonetics == null || phonetics.isPinyinText(inner))
+        if (isRedundantPinyin) hanzi else match.value
+    }
 }

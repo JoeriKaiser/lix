@@ -315,6 +315,7 @@ class ReplayFixCoordinator(
         val attempt = ++track.attempt
         track.scoreJob?.cancel()
         track.comparison = null
+        // Clear userPcm16k immediately on retry finish so a short or aborted retry never retains a stale prior contour (ReplayFixCoordinatorTest).
         updateItemLocked(itemId) {
             it.copy(
                 userPcm16k = EMPTY_PCM,

@@ -82,7 +82,7 @@ data class FinishedDirectorReport(
 
 /** Call-local teaching, observation and assessment. The controller serializes these events. */
 class PedagogicalDirector(
-    phonetics: MandarinPhoneticsEngine,
+    private val phonetics: MandarinPhoneticsEngine,
     private val onTelemetry: (String) -> Unit = {},
 ) {
     private val matcher = TargetTurnMatcher(phonetics)
@@ -271,14 +271,43 @@ class PedagogicalDirector(
         if (target.stage == InCallItemStage.PENDING) return null
         val skill = target.skill
         val firstStep = currentStep <= 0
+        val (cuePhonetic, cueScript) = if (firstStep) {
+            firstStepCue(skill)
+        } else {
+            skill.sandhiPhonetic to skill.targetScript
+        }
         return WhisperHint(
             itemId = skill.id,
             step = if (firstStep) 1 else 2,
-            cuePhonetic = if (firstStep) "${skill.sandhiPhonetic.trim().substringBefore(' ')} ..." else skill.sandhiPhonetic,
-            cueHanzi = if (firstStep) skill.targetScript.take(1) else skill.targetScript,
+            cuePhonetic = cuePhonetic,
+            cueHanzi = cueScript,
             gloss = skill.glossFor(activeBridge),
             orthographyNote = if (firstStep) "" else skill.orthographyNote,
         )
+    }
+
+    private fun firstStepCue(skill: SkillItem): Pair<String, String> {
+        val cleanedScript = skill.targetScript.trimStart('¿', '¡', ' ')
+        val cleanedPhonetic = skill.sandhiPhonetic.trim().trimStart('¿', '¡', ' ')
+        if (activeLanguage == TargetLanguage.MANDARIN) {
+            val firstSyllable = phonetics.annotate(cleanedScript)
+                .filterIsInstance<com.lix.app.phonetics.AnnotatedSegment.MandarinRun>()
+                .flatMap { it.words }
+                .flatMap { it.syllables }
+                .firstOrNull()
+            if (firstSyllable != null) {
+                return "${firstSyllable.surfacePinyin} ..." to firstSyllable.hanzi
+            }
+        }
+        val firstWord = cleanedPhonetic.substringBefore(' ')
+        val phoneticCue = if (' ' in cleanedPhonetic) {
+            "$firstWord ..."
+        } else if (firstWord.length > 3) {
+            "${firstWord.take(2)} ..."
+        } else {
+            "$firstWord ..."
+        }
+        return phoneticCue to cleanedScript.take(1)
     }
 
     fun currentHud(): DirectorHudSnapshot {
@@ -891,7 +920,7 @@ class PedagogicalDirector(
             "DAYTIME FORMULA" to "drowsy|sleepy|somnolence|不困|犯困",
             "OAT MILK ONLY" to "oat milk|lait d'avoine|leche de avena",
             "CHECK €22.50" to "(?:22[.,]50|extra olive|olives? en plus|aceitunas? (?:de más|extra))",
-            "COLD ONLY" to "(?:hot.*sold out|only.*cold|plus de café chaud|アイス.*だけ|ホット.*売り切れ)",
+            "COLD ONLY" to "(?:hot.*(?:sold out|ran out|out)|only.*cold|(?:cold|iced) coffee|plus de café chaud|アイス.*だけ|ホット.*売り切れ|冷たい.*コーヒー)",
             "+¥5 EXTRA" to "(?:5\\s*(?:yen|円)|five yen|cinq yens?)",
         ).mapValues { (_, value) -> Regex(value, RegexOption.IGNORE_CASE) }
     }

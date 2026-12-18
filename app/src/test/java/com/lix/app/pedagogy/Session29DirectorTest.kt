@@ -472,4 +472,18 @@ class Session29DirectorTest {
         val echo = call.user(6_000, "我要")
         assertEquals(InCallItemStage.R1_DELAYED, echo.hud.activeTargetStage)
     }
+
+    @Test
+    fun `Whisper Hint step 1 reveals only the first syllable for spaceless words and skips inverted Spanish punctuation`() {
+        val cafeCall = DirectorCall(listOf(skill("咖啡").reviewed()))
+        val mandarinStep1 = requireNotNull(cafeCall.director.previewWhisperHint(0))
+        assertEquals("kā ...", mandarinStep1.cuePhonetic)
+        assertEquals("咖", mandarinStep1.cueHanzi)
+
+        val spanishSkill = StarterCurriculum.seedItems().single { it.id == "es-ES:cuanto_es" }
+        val spanishCall = DirectorCall(listOf(spanishSkill.reviewed()), language = TargetLanguage.SPANISH)
+        val spanishStep1 = requireNotNull(spanishCall.director.previewWhisperHint(0))
+        assertEquals("Cuánto ...", spanishStep1.cuePhonetic)
+        assertEquals("C", spanishStep1.cueHanzi)
+    }
 }

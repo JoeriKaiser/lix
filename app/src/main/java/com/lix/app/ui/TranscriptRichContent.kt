@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -33,6 +34,9 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -74,7 +78,8 @@ fun ProgressiveTranscriptContent(
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
-                .clickable {
+                .heightIn(min = 48.dp)
+                .clickable(role = Role.Button) {
                     peeked = true
                     onPeek()
                 }
@@ -121,8 +126,23 @@ fun ProgressiveTranscriptContent(
             .distinct()
     }
 
+    val spokenDescription = remember(segments, warnings, entry.speaker) {
+        val body = segments.joinToString(" ") { segment ->
+            when (segment) {
+                is AnnotatedSegment.PlainText -> segment.text.trim()
+                is AnnotatedSegment.MandarinRun -> segment.words.joinToString(" ") { w ->
+                    "${w.surfacePinyin} (${w.hanzi})${w.trailingPunctuation}"
+                }
+            }
+        }.replace(Regex("\\s+"), " ").trim()
+        val note = warnings.firstOrNull()?.takeIf { entry.speaker == Speaker.TUTOR }
+        if (note != null) "$body. Pronunciation note: $note" else body
+    }
+
     Column(
-        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+        modifier = Modifier
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .clearAndSetSemantics { contentDescription = spokenDescription },
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         FlowRow(
@@ -242,7 +262,7 @@ private fun MandarinSyllableChip(
             Text(
                 text = syllable.hanzi,
                 fontSize = 11.sp,
-                color = LixColors.TextSecondary.copy(alpha = 0.7f),
+                color = LixColors.TextSecondary,
             )
         }
     }

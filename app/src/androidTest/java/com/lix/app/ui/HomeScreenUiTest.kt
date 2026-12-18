@@ -3,6 +3,7 @@ package com.lix.app.ui
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.lix.app.domain.model.EpisodeDefinition
@@ -53,7 +54,7 @@ class HomeScreenUiTest {
             }
         }
 
-        compose.onNodeWithText("0 of 0 phrases active").assertIsDisplayed()
+        compose.onNodeWithContentDescription("0 of 0 phrases active", substring = true).assertIsDisplayed()
 
         compose.runOnIdle {
             uiState.value = uiState.value.copy(

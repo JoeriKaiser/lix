@@ -49,8 +49,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -318,6 +320,7 @@ private fun TopHeaderBar(
                     style = MaterialTheme.typography.labelMedium,
                     color = LixColors.TextSecondary,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
 
@@ -327,7 +330,11 @@ private fun TopHeaderBar(
                     onClick = onCycleScriptMode,
                     color = LixColors.SurfaceElevated,
                     shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.heightIn(min = 48.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .semantics {
+                            contentDescription = "Script display mode: ${state.scriptDisplayMode.label}. Tap to switch."
+                        },
                 ) {
                     Box(
                         contentAlignment = Alignment.Center,
@@ -369,6 +376,8 @@ private fun TopHeaderBar(
                             style = MaterialTheme.typography.labelMedium,
                             color = LixColors.Jade,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
                         Spacer(modifier = Modifier.width(2.dp))
                         Icon(
@@ -481,7 +490,9 @@ private fun ErrorBanner(
         color = LixColors.VermilionContainer,
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(1.dp, LixColors.Vermilion.copy(alpha = 0.5f)),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics { liveRegion = LiveRegionMode.Assertive },
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Text(

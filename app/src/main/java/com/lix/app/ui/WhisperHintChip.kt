@@ -21,7 +21,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.lix.app.domain.model.WhisperHint
@@ -44,6 +47,7 @@ fun WhisperHintBanner(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite }
             .clickable(role = Role.Button, onClick = onAdvanceHint),
     ) {
         Row(

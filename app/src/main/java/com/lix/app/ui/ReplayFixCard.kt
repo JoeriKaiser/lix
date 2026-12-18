@@ -6,8 +6,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -273,26 +275,35 @@ private fun PitchContourOverlay(
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(104.dp)
+                .heightIn(min = 104.dp)
                 .clearAndSetSemantics {},
         ) {
             Row(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (hasRelativeHeight) {
-                    Column(modifier = Modifier.padding(end = 6.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .padding(end = 6.dp),
+                        verticalArrangement = Arrangement.SpaceBetween,
+                    ) {
                         Text("5", style = MaterialTheme.typography.labelSmall, color = LixColors.TextSecondary)
-                        Spacer(modifier = Modifier.weight(1f))
                         Text("3", style = MaterialTheme.typography.labelSmall, color = LixColors.TextSecondary)
-                        Spacer(modifier = Modifier.weight(1f))
                         Text("1", style = MaterialTheme.typography.labelSmall, color = LixColors.TextSecondary)
                     }
                 }
 
-                Canvas(modifier = Modifier.fillMaxSize()) {
+                Canvas(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 88.dp)
+                        .fillMaxHeight(),
+                ) {
                     val w = size.width
                     val h = size.height
                     val padY = 6.dp.toPx()

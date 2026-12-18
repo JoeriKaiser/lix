@@ -7,9 +7,11 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -45,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -150,7 +153,9 @@ fun HomeScreen(
                 )
 
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     SecondaryActionButton(
@@ -159,7 +164,9 @@ fun HomeScreen(
                         icon = Icons.Rounded.GraphicEq,
                         iconTint = LixColors.Jade,
                         onClick = onStartFreePractice,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
                     )
                     SecondaryActionButton(
                         title = "Check my level",
@@ -167,7 +174,9 @@ fun HomeScreen(
                         icon = Icons.Rounded.AutoAwesome,
                         iconTint = LixColors.Amber,
                         onClick = onStartPlacement,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
                     )
                 }
             }
@@ -310,8 +319,8 @@ private fun CompactProgressCard(
     onClick: () -> Unit,
 ) {
     val daysByDate = remember(practiceDays) { practiceDays.associateBy { it.dateIso } }
-    val last28Dates = remember {
-        val today = LocalDate.now()
+    val today = LocalDate.now()
+    val last28Dates = remember(today) {
         (27 downTo 0).map { offset ->
             today.minusDays(offset.toLong()).format(DateTimeFormatter.ISO_LOCAL_DATE)
         }
@@ -333,8 +342,8 @@ private fun CompactProgressCard(
                 role = Role.Button,
                 onClick = onClick,
             )
-            .semantics {
-                contentDescription = "Memory and history: $activeSkillCount of $totalSkillCount phrases active, $activeDays active days in the last 28 days"
+            .clearAndSetSemantics {
+                contentDescription = "Memory and history: $activeSkillCount of $totalSkillCount phrases active, $activeDays active days in the last 28 days, $dueReviewCount due for review"
             },
     ) {
         Row(
@@ -372,8 +381,8 @@ private fun CompactProgressCard(
                             val dotColor = when {
                                 rec == null -> LixColors.SurfaceElevated
                                 rec.coldRecalls >= 4 || rec.spokenSeconds >= 180 -> LixColors.Jade
-                                rec.coldRecalls >= 1 || rec.spokenSeconds >= 60 -> LixColors.Jade.copy(alpha = 0.6f)
-                                else -> LixColors.JadeContainer
+                                rec.coldRecalls >= 1 || rec.spokenSeconds >= 60 -> LixColors.Jade.copy(alpha = 0.65f)
+                                else -> LixColors.Jade.copy(alpha = 0.35f)
                             }
                             Box(
                                 modifier = Modifier

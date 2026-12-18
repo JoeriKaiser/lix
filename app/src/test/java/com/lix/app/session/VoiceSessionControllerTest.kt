@@ -12,6 +12,7 @@ import com.lix.app.domain.model.PlacementResult
 import com.lix.app.domain.model.PracticeDayRecord
 import com.lix.app.domain.model.ProficiencyLevel
 import com.lix.app.domain.model.QuickAction
+import com.lix.app.domain.model.ScriptTier
 import com.lix.app.domain.model.SessionAnalysisResult
 import com.lix.app.domain.model.SessionRecord
 import com.lix.app.domain.model.SessionScorecard
@@ -315,6 +316,55 @@ class VoiceSessionControllerTest {
         assertEquals(ProficiencyLevel.BEGINNER.id, prefs.getLevelId())
         assertEquals(8, controller.placementResult.value?.promotedSkillCount)
         assertEquals(8, repo.upsertedSkills.size)
+        assertTrue(repo.upsertedSkills.all { it.scriptTier == ScriptTier.DELAYED_PHONETIC })
+    }
+
+    @Test
+    fun `failed placement evaluation leaves level and skills unchanged and reports error`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val transport = FakeTransport()
+        val repo = FakeSessionRepository()
+        val prefs = FakePreferences(apiKey = "secret-key").apply {
+            setLevelId(ProficiencyLevel.ELEMENTARY.id)
+        }
+        val failingEvaluator = object : PlacementEvaluatorPort {
+            override suspend fun evaluatePlacement(
+                apiKey: String,
+                language: TargetLanguage,
+                bridgeLanguage: BridgeLanguage,
+                entries: List<TranscriptEntry>,
+            ): PlacementResult? = null
+        }
+        val controller = VoiceSessionController(
+            audioRouting = FakeAudioRouting(),
+            audioCapture = FakeAudioCapture(),
+            audioPlayback = FakeAudioPlayback(),
+            transport = transport,
+            repository = repo,
+            preferences = prefs,
+            callService = FakeCallService(),
+            director = testDirector(),
+            turnAuditor = FakeTurnAuditor(),
+            postSessionAnalyzer = FakeAnalyzer(),
+            placementEvaluator = failingEvaluator,
+            reconnectDelayMs = { 0L },
+            dispatcher = dispatcher,
+            audioLifecycleDispatcher = dispatcher,
+        )
+
+        controller.startPlacementSession(TargetLanguage.MANDARIN)
+        advanceUntilIdle()
+        transport.emit(TransportEvent.SetupComplete)
+        transport.emit(TransportEvent.InputTranscriptDelta("你好"))
+        advanceUntilIdle()
+
+        controller.endSession()
+        advanceUntilIdle()
+
+        assertEquals(ProficiencyLevel.ELEMENTARY.id, prefs.getLevelId())
+        assertNull(controller.placementResult.value)
+        assertTrue(repo.upsertedSkills.isEmpty())
+        assertTrue(controller.callState.value is CallState.Error)
     }
 
     @Test

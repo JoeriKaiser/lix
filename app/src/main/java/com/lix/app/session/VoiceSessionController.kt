@@ -469,12 +469,20 @@ class VoiceSessionController(
                         bridgeLanguage = bridge,
                         entries = entriesToPersist,
                     )
-                } ?: PlacementResult(
-                    language = lang,
-                    recommendedLevel = ProficiencyLevel.BEGINNER,
-                    promotedSkillCount = 0,
-                    summary = "Placed at Beginner based on your placement call.",
-                )
+                }
+                if (eval == null) {
+                    synchronized(controlLock) {
+                        if (sessionTokenGen.get() == endedGeneration &&
+                            preferences.getLanguageCode() == lang.code &&
+                            _callState.value is CallState.Idle
+                        ) {
+                            _callState.value = CallState.Error(
+                                "Could not evaluate your placement check. Your level was not changed.",
+                            )
+                        }
+                    }
+                    return@launch
+                }
                 val allSkills = runLogged("load skills for placement") { repository.getSkillItems(lang) }.orEmpty()
                 val promoted = PlacementDirector.promoteSkillsForLevel(allSkills, eval.recommendedLevel, endedAt)
                 if (promoted.isNotEmpty()) {

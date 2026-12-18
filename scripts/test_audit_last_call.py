@@ -3,7 +3,7 @@ import sqlite3
 import unittest
 from contextlib import redirect_stdout
 
-from scripts.audit_last_call import audit_last_call
+from scripts.audit_last_call import audit_last_call, list_sessions
 
 
 def log(tag, message, pid=410):
@@ -281,6 +281,44 @@ class AuditLastCallTest(unittest.TestCase):
         self.assertIn("Silent cues sent: 1", result)
         self.assertIn("AudioTrack underruns: 1", result)
         self.assertIn("Recorded comparisons: INSUFFICIENT=1", result)
+
+    def test_select_specific_session_and_list_recent_sessions(self):
+        self.install_v3_scorecard()
+        self.migrate_v4_scorecard()
+        self.db.executescript("""
+            CREATE TABLE episode_progress (
+                episode_id TEXT PRIMARY KEY, language_code TEXT NOT NULL,
+                status TEXT NOT NULL, completed_count INTEGER NOT NULL,
+                last_played_ms INTEGER NOT NULL, npc_memory_json TEXT NOT NULL DEFAULT '{}'
+            );
+            CREATE TABLE practice_days (
+                date_iso TEXT NOT NULL, language_code TEXT NOT NULL,
+                cold_recalls INTEGER NOT NULL, repaired_errors INTEGER NOT NULL,
+                spoken_seconds INTEGER NOT NULL, PRIMARY KEY (date_iso, language_code)
+            );
+            INSERT INTO episode_progress VALUES ('zh_ep01_cafe_order', 'zh-CN', 'COMPLETED', 2, 9000, '{}');
+            INSERT INTO practice_days VALUES ('2026-12-18', 'zh-CN', 3, 1, 95);
+        """)
+
+        listed = io.StringIO()
+        with redirect_stdout(listed):
+            list_sessions(self.db)
+        self.assertIn("RECENT LIX SESSIONS (last 2)", listed.getvalue())
+        self.assertIn("#29", listed.getvalue())
+        self.assertIn("#52", listed.getvalue())
+
+        older = io.StringIO()
+        with redirect_stdout(older):
+            audit_last_call(self.db, "", session_id=52)
+        self.assertIn("Session #52", older.getvalue())
+        self.assertIn("older saved speech", older.getvalue())
+        self.assertIn("Completed episodes: zh_ep01_cafe_order=2", older.getvalue())
+        self.assertIn("Latest practice day (2026-12-18): cold=3 repaired=1 spoken=95s", older.getvalue())
+
+        missing = io.StringIO()
+        with redirect_stdout(missing):
+            audit_last_call(self.db, "", session_id=999)
+        self.assertIn("Session #999 not found.", missing.getvalue())
 
 
 if __name__ == "__main__":

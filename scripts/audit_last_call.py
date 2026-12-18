@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Read the most recent saved Lix call and its logcat events from a connected device."""
 
+import argparse
+import os
 import re
 import sqlite3
 import subprocess
+import sys
 import tempfile
 from collections import Counter
 from contextlib import closing
@@ -291,13 +294,53 @@ def print_replay(replay: list[str]) -> None:
     print("  Recorded comparisons: " + ", ".join(f"{outcome}={n}" for outcome, n in outcomes.items()))
 
 
-def audit_last_call(conn: sqlite3.Connection, logcat: str) -> None:
+def list_sessions(conn: sqlite3.Connection, limit: int = 10) -> None:
     cursor = conn.cursor()
     cursor.row_factory = sqlite3.Row
-    session = cursor.execute("SELECT * FROM sessions ORDER BY started_at_ms DESC, id DESC LIMIT 1").fetchone()
-    if not session:
+    tables = {row[0] for row in cursor.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    has_cards = "session_scorecards" in tables
+    rows = cursor.execute(
+        "SELECT id, language_code, level_id, started_at_ms, ended_at_ms "
+        "FROM sessions ORDER BY started_at_ms DESC, id DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+    if not rows:
         print("No saved sessions found.")
         return
+    print(f"=== RECENT LIX SESSIONS (last {len(rows)}) ===")
+    for row in rows:
+        sid = row["id"]
+        duration = (row["ended_at_ms"] - row["started_at_ms"]) / 1000
+        card = (
+            dict(cursor.execute("SELECT * FROM session_scorecards WHERE session_id = ?", (sid,)).fetchone() or {})
+            if has_cards
+            else {}
+        )
+        if not card:
+            metrics = "scorecard=unavailable"
+        else:
+            version = card.get("scoring_version", 1)
+            floor = card["user_floor_share"]
+            share = f"{floor:.0%}" if floor is not None and floor >= 0 else UNAVAILABLE
+            intros, retrievals = card["intro_turns"], card["retrieval_turns"]
+            pace = f"ratio={retrievals / intros:.1f}:1" if intros else f"retrievals={retrievals}"
+            metrics = f"v{version} {pace} floor={share} cold={card['cold_recalls_passed']}"
+        print(f"  #{sid:<4d} {row['language_code']} | {row['level_id']:<12s} | {duration:5.1f}s | {metrics}")
+
+
+def audit_last_call(conn: sqlite3.Connection, logcat: str, session_id: int | None = None) -> None:
+    cursor = conn.cursor()
+    cursor.row_factory = sqlite3.Row
+    if session_id is not None:
+        session = cursor.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
+        if not session:
+            print(f"Session #{session_id} not found.")
+            return
+    else:
+        session = cursor.execute("SELECT * FROM sessions ORDER BY started_at_ms DESC, id DESC LIMIT 1").fetchone()
+        if not session:
+            print("No saved sessions found.")
+            return
     sid, lang = session["id"], session["language_code"]
     duration = (session["ended_at_ms"] - session["started_at_ms"]) / 1000
     print(f"=== LIX CALL SCORECARD (Session #{sid} | {lang} | {session['level_id']} | {duration:.1f}s) ===")
@@ -311,6 +354,26 @@ def audit_last_call(conn: sqlite3.Connection, logcat: str) -> None:
             "SELECT mastery_stage, COUNT(*) FROM skill_items WHERE language_code = ? GROUP BY mastery_stage", (lang,)
         )
         print("  Current skill graph:", ", ".join(f"{stage}={count}" for stage, count in skills) or UNAVAILABLE)
+    if "episode_progress" in tables:
+        episodes = cursor.execute(
+            "SELECT episode_id, completed_count FROM episode_progress "
+            "WHERE language_code = ? AND completed_count > 0 ORDER BY last_played_ms DESC, episode_id",
+            (lang,),
+        ).fetchall()
+        if episodes:
+            summary = ", ".join(f"{row['episode_id']}={row['completed_count']}" for row in episodes)
+            print(f"  Completed episodes: {summary}")
+    if "practice_days" in tables:
+        day = cursor.execute(
+            "SELECT date_iso, cold_recalls, repaired_errors, spoken_seconds FROM practice_days "
+            "WHERE language_code = ? ORDER BY date_iso DESC LIMIT 1",
+            (lang,),
+        ).fetchone()
+        if day:
+            print(
+                f"  Latest practice day ({day['date_iso']}): "
+                f"cold={day['cold_recalls']} repaired={day['repaired_errors']} spoken={day['spoken_seconds']}s"
+            )
 
     if "annotated_summary" in session.keys() and session["annotated_summary"]:
         print("\n=== ANNOTATED NOTES ===")
@@ -326,17 +389,100 @@ def audit_last_call(conn: sqlite3.Connection, logcat: str) -> None:
     print_replay(replay)
 
 
-def main() -> None:
-    db = subprocess.check_output(["adb", "exec-out", "run-as", "com.lix.app", "cat", "databases/lix_sessions.db"])
+def adb_cmd(serial: str | None, *args: str) -> list[str]:
+    base = ["adb"]
+    if serial:
+        base.extend(["-s", serial])
+    base.extend(args)
+    return base
+
+
+def pull_database_files(serial: str | None, target_dir: str) -> str:
+    main_path = os.path.join(target_dir, "lix_sessions.db")
+    db_bytes = subprocess.check_output(
+        adb_cmd(serial, "exec-out", "run-as", "com.lix.app", "cat", "databases/lix_sessions.db"),
+        stderr=subprocess.PIPE,
+    )
+    if not db_bytes.startswith(b"SQLite format 3\x00"):
+        raise RuntimeError("App database is missing or unreadable (start and finish one call first).")
+    with open(main_path, "wb") as out:
+        out.write(db_bytes)
+    wal_magic = (b"\x37\x7f\x06\x82", b"\x37\x7f\x06\x83")
+    has_wal = False
     try:
-        logs = subprocess.check_output(["adb", "logcat", "-d", "-v", "threadtime", "-s", *LOG_TAGS], text=True, errors="replace")
+        wal = subprocess.check_output(
+            adb_cmd(serial, "exec-out", "run-as", "com.lix.app", "cat", "databases/lix_sessions.db-wal"),
+            stderr=subprocess.DEVNULL,
+        )
+        if len(wal) >= 32 and wal[:4] in wal_magic:
+            with open(main_path + "-wal", "wb") as out:
+                out.write(wal)
+            has_wal = True
     except subprocess.CalledProcessError:
+        pass
+    if has_wal:
+        try:
+            shm = subprocess.check_output(
+                adb_cmd(serial, "exec-out", "run-as", "com.lix.app", "cat", "databases/lix_sessions.db-shm"),
+                stderr=subprocess.DEVNULL,
+            )
+            if len(shm) >= 32768:
+                with open(main_path + "-shm", "wb") as out:
+                    out.write(shm)
+        except subprocess.CalledProcessError:
+            pass
+    return main_path
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Inspect saved Lix call scorecards and logcat telemetry.")
+    parser.add_argument("--serial", help="ADB device serial (when multiple devices are connected).")
+    parser.add_argument("--session", type=int, help="Audit a specific saved session ID instead of the latest.")
+    parser.add_argument("--list", action="store_true", help="List the 10 most recent saved sessions.")
+    parser.add_argument("--db", help="Inspect a local SQLite database file instead of pulling from ADB.")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(argv)
+    if args.db:
+        with closing(sqlite3.connect(args.db)) as conn:
+            if args.list:
+                list_sessions(conn)
+            else:
+                audit_last_call(conn, "", session_id=args.session)
+        return
+
+    with tempfile.TemporaryDirectory(prefix="lix-audit-") as tmpdir:
+        try:
+            db_path = pull_database_files(args.serial, tmpdir)
+        except FileNotFoundError:
+            print("Error: adb not found on PATH.", file=sys.stderr)
+            raise SystemExit(1)
+        except subprocess.CalledProcessError as exc:
+            detail = exc.stderr.decode(errors="replace").strip() if exc.stderr else str(exc)
+            print(f"Error pulling Lix database via adb: {detail or 'device unavailable'}", file=sys.stderr)
+            raise SystemExit(1)
+        except RuntimeError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            raise SystemExit(1)
+
         logs = ""
-    with tempfile.NamedTemporaryFile(suffix=".db") as snapshot:
-        snapshot.write(db)
-        snapshot.flush()
-        with closing(sqlite3.connect(snapshot.name)) as conn:
-            audit_last_call(conn, logs)
+        if not args.list:
+            try:
+                logs = subprocess.check_output(
+                    adb_cmd(args.serial, "logcat", "-d", "-v", "threadtime", "-s", *LOG_TAGS),
+                    text=True,
+                    errors="replace",
+                )
+            except subprocess.CalledProcessError:
+                logs = ""
+
+        with closing(sqlite3.connect(db_path)) as conn:
+            if args.list:
+                list_sessions(conn)
+            else:
+                audit_last_call(conn, logs, session_id=args.session)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,62 @@
+[
+  {
+    "id": "third-tone-sandhi-nihao",
+    "input": "你好",
+    "expectedSurfacePinyin": "ní hǎo",
+    "expectedSurfaceTones": [2, 3]
+  },
+  {
+    "id": "bu-before-tone4-bukeqi",
+    "input": "不客气",
+    "expectedSurfacePinyin": "bú kè qi",
+    "expectedSurfaceTones": [2, 4, 5]
+  },
+  {
+    "id": "yi-before-neutral-ge",
+    "input": "一个",
+    "expectedSurfacePinyin": "yí ge",
+    "expectedSurfaceTones": [2, 5]
+  },
+  {
+    "id": "yi-before-tone1-yibei",
+    "input": "一杯",
+    "expectedSurfacePinyin": "yì bēi",
+    "expectedSurfaceTones": [4, 1]
+  },
+  {
+    "id": "yi-ordinal-diyi-stays-tone1",
+    "input": "第一",
+    "expectedSurfacePinyin": "dì yī",
+    "expectedSurfaceTones": [4, 1]
+  },
+  {
+    "id": "yi-counting-sequence-stays-tone1",
+    "input": "一二三",
+    "expectedSurfacePinyin": "yī èr sān",
+    "expectedSurfaceTones": [1, 4, 1]
+  },
+  {
+    "id": "coffee-citation-tones",
+    "input": "咖啡",
+    "expectedSurfacePinyin": "kā fēi",
+    "expectedSurfaceTones": [1, 1]
+  },
+  {
+    "id": "duibuqi-neutral-bu",
+    "input": "对不起",
+    "expectedSurfacePinyin": "duì bu qǐ",
+    "expectedSurfaceTones": [4, 5, 3]
+  },
+  {
+    "id": "duoshaoqian-neutral-shao",
+    "input": "多少钱",
+    "expectedSurfacePinyin": "duō shao qián",
+    "expectedSurfaceTones": [1, 5, 2]
+  },
+  {
+    "id": "half-third-woyao",
+    "input": "我要",
+    "expectedSurfacePinyin": "wǒ yào",
+    "expectedSurfaceTones": [3, 4]
+  }
+]

@@ -47,7 +47,13 @@ private val LixColorScheme = darkColorScheme(
     onSurface = LixColors.TextPrimary,
     surfaceVariant = LixColors.SurfaceElevated,
     onSurfaceVariant = LixColors.TextSecondary,
+    surfaceContainerLowest = LixColors.Background,
+    surfaceContainerLow = LixColors.Surface,
+    surfaceContainer = LixColors.Surface,
+    surfaceContainerHigh = LixColors.SurfaceElevated,
+    surfaceContainerHighest = LixColors.SurfaceElevated,
     outline = LixColors.Border,
+    outlineVariant = LixColors.Border,
 )
 
 private val LixTypography = Typography(

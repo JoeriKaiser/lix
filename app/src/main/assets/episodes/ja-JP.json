@@ -12,8 +12,8 @@
       "title": "Shibuya Drip",
       "subtitle": "Hand-poured coffee",
       "items": [
-        { "id": "coffee", "script": "コーヒー", "phonetic": "kōhī", "glossEn": "House Coffee", "glossFr": "Cafe maison", "detail": "¥550", "badge": "HOT / COLD", "available": true },
-        { "id": "tea", "script": "おちゃ", "phonetic": "ocha", "glossEn": "Green Tea", "glossFr": "The vert", "detail": "¥450", "badge": "HOT", "available": true }
+        { "id": "coffee", "script": "コーヒー", "phonetic": "kōhī", "glossEn": "House Coffee", "glossFr": "Café maison", "detail": "¥550", "badge": "HOT / COLD", "available": true },
+        { "id": "tea", "script": "おちゃ", "phonetic": "ocha", "glossEn": "Green Tea", "glossFr": "Thé vert", "detail": "¥450", "badge": "HOT", "available": true }
       ]
     },
     "frictionEvent": {
@@ -36,7 +36,7 @@
       "title": "Konbini Register",
       "subtitle": "Counter 1",
       "items": [
-        { "id": "drink", "script": "つめたい", "phonetic": "tsumetai", "glossEn": "Cold tea", "glossFr": "The froid", "detail": "¥160", "badge": "SCANNED", "available": true },
+        { "id": "drink", "script": "つめたい", "phonetic": "tsumetai", "glossEn": "Cold tea", "glossFr": "Thé froid", "detail": "¥160", "badge": "SCANNED", "available": true },
         { "id": "bag", "script": "ふくろ", "phonetic": "fukuro", "glossEn": "Plastic bag", "glossFr": "Sac", "detail": "¥5", "badge": "OPTIONAL", "available": true }
       ]
     },

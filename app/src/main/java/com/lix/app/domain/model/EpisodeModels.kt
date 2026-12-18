@@ -68,6 +68,7 @@ data class LivePropState(
     val prop: SceneProp,
     val frictionTriggered: Boolean = false,
     val frictionBanner: String = "",
+    val mutatedItemId: String? = null,
 )
 
 data class EpisodeProgressRecord(

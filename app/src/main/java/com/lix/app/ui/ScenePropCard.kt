@@ -166,7 +166,7 @@ fun ScenePropCard(
                             item = item,
                             bridgeLanguage = bridgeLanguage,
                             isAlert = propState.frictionTriggered &&
-                                (!item.available || item.badge.contains("!") || item.badge.contains("ONLY")),
+                                (item.id == propState.mutatedItemId || !item.available),
                         )
                     }
                 }
@@ -194,9 +194,16 @@ private fun PropItemRow(
                 color = if (item.available) LixColors.TextPrimary else LixColors.TextSecondary,
                 textDecoration = if (item.available) TextDecoration.None else TextDecoration.LineThrough,
             )
-            if (item.phonetic.isNotBlank()) {
+            val secondaryLine = when {
+                item.phonetic.isNotBlank() && !item.phonetic.equals(item.script, ignoreCase = true) ->
+                    "${item.phonetic} · ${item.script}"
+                item.script.isNotBlank() && !item.script.equals(item.glossFor(bridgeLanguage), ignoreCase = true) ->
+                    item.script
+                else -> ""
+            }
+            if (secondaryLine.isNotBlank()) {
                 Text(
-                    text = "${item.phonetic} · ${item.script}",
+                    text = secondaryLine,
                     style = MaterialTheme.typography.labelMedium,
                     color = LixColors.TextSecondary,
                 )

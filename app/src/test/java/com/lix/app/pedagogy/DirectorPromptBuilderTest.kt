@@ -35,7 +35,7 @@ class DirectorPromptBuilderTest {
         val prompt = actor(BridgeLanguage.FRENCH, reviews = listOf(coffee), new = listOf(tired), memory = memory)
 
         assertTrue(prompt.contains("Wei"))
-        assertTrue(prompt.contains("Sortie metro"))
+        assertTrue(prompt.contains("Sortie métro"))
         assertTrue(prompt.contains(coffee.targetScript))
         assertTrue(prompt.contains(tired.targetScript))
         assertFalse(prompt.contains("地铁站"))

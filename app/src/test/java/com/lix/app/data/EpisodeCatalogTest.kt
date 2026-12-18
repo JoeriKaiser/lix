@@ -50,4 +50,14 @@ class EpisodeCatalogTest {
         }
         assertEquals(14, totalEpisodes)
     }
+
+    @Test
+    fun `every seed skill themeId resolves to a StarterCurriculum theme in the same language`() {
+        val themesById = StarterCurriculum.THEMES.associateBy { it.id }
+        for (item in StarterCurriculum.seedItems()) {
+            val theme = themesById[item.themeId]
+            assertNotNull("Missing StarterCurriculum theme '${item.themeId}' for skill '${item.id}'", theme)
+            assertEquals(item.languageCode, theme!!.languageCode)
+        }
+    }
 }

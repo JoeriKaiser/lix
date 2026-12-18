@@ -12,8 +12,8 @@
       "title": "Lin's Coffee",
       "subtitle": "Gulou Street, Beijing",
       "items": [
-        { "id": "coffee", "script": "咖啡", "phonetic": "kāfēi", "glossEn": "Coffee", "glossFr": "Cafe", "detail": "¥28", "badge": "HOT / ICED", "available": true },
-        { "id": "tea", "script": "茶", "phonetic": "chá", "glossEn": "Tea", "glossFr": "The", "detail": "¥22", "badge": "HOT", "available": true },
+        { "id": "coffee", "script": "咖啡", "phonetic": "kāfēi", "glossEn": "Coffee", "glossFr": "Café", "detail": "¥28", "badge": "HOT / ICED", "available": true },
+        { "id": "tea", "script": "茶", "phonetic": "chá", "glossEn": "Tea", "glossFr": "Thé", "detail": "¥22", "badge": "HOT", "available": true },
         { "id": "milk", "script": "牛奶", "phonetic": "niúnǎi", "glossEn": "Milk", "glossFr": "Lait", "detail": "¥18", "badge": "COLD", "available": true }
       ]
     },
@@ -37,7 +37,7 @@
       "title": "Window Table #4",
       "subtitle": "Two cups on a tight table",
       "items": [
-        { "id": "iced_drink", "script": "冰的", "phonetic": "bīng de", "glossEn": "Iced drink", "glossFr": "Boisson glacee", "detail": "1 cup", "badge": "TIPPED", "available": true },
+        { "id": "iced_drink", "script": "冰的", "phonetic": "bīng de", "glossEn": "Iced drink", "glossFr": "Boisson glacée", "detail": "1 cup", "badge": "TIPPED", "available": true },
         { "id": "napkin", "script": "纸巾", "phonetic": "zhǐjīn", "glossEn": "Napkins", "glossFr": "Serviettes", "detail": "Counter", "badge": "NEEDED", "available": true }
       ]
     },
@@ -61,8 +61,8 @@
       "title": "Subway Exit A",
       "subtitle": "7:30 PM - Evening rush",
       "items": [
-        { "id": "exit_a", "script": "地铁站", "phonetic": "dìtiězhàn", "glossEn": "Subway exit", "glossFr": "Sortie metro", "detail": "Here now", "badge": "MEETING", "available": true },
-        { "id": "cafe_stop", "script": "咖啡", "phonetic": "kāfēi", "glossEn": "Corner cafe", "glossFr": "Cafe du coin", "detail": "2 min walk", "badge": "OPEN", "available": true }
+        { "id": "exit_a", "script": "地铁站", "phonetic": "dìtiězhàn", "glossEn": "Subway exit", "glossFr": "Sortie métro", "detail": "Here now", "badge": "MEETING", "available": true },
+        { "id": "cafe_stop", "script": "咖啡", "phonetic": "kāfēi", "glossEn": "Corner cafe", "glossFr": "Café du coin", "detail": "2 min walk", "badge": "OPEN", "available": true }
       ]
     },
     "frictionEvent": {
@@ -85,14 +85,14 @@
       "title": "Chen's Stall Receipt",
       "subtitle": "Table 2 - Evening order",
       "items": [
-        { "id": "dumplings", "script": "这个", "phonetic": "zhège", "glossEn": "Pan-fried dumplings", "glossFr": "Raviolis grilles", "detail": "¥24", "badge": "1 PLATE", "available": true },
-        { "id": "tea_cup", "script": "一杯", "phonetic": "yì bēi", "glossEn": "One cup of tea", "glossFr": "Une tasse de the", "detail": "¥10", "badge": "1 CUP", "available": true }
+        { "id": "dumplings", "script": "这个", "phonetic": "zhège", "glossEn": "Pan-fried dumplings", "glossFr": "Raviolis grillés", "detail": "¥24", "badge": "1 PLATE", "available": true },
+        { "id": "tea_cup", "script": "一杯", "phonetic": "yì bēi", "glossEn": "One cup of tea", "glossFr": "Une tasse de thé", "detail": "¥10", "badge": "1 CUP", "available": true }
       ]
     },
     "frictionEvent": {
       "triggerAfterR1Count": 2,
       "bannerText": "Receipt jumped to ¥68 by mistake",
-      "propMutation": { "itemId": "dumplings", "badge": "BILLED ¥68!", "available": true, "detailOverride": "¥68" },
+      "propMutation": { "itemId": "dumplings", "badge": "BILLED ¥68!", "available": true, "detailOverride": "¥58" },
       "verbalCue": "Uncle Chen accidentally reads the next table's total of 68 kuai out loud. Let the learner react that it is too expensive so Chen checks the slip and corrects it back to 34 kuai."
     }
   },
@@ -109,8 +109,8 @@
       "title": "Lanzhou Noodles",
       "subtitle": "Fresh hand-pulled bowls",
       "items": [
-        { "id": "noodles", "script": "面条", "phonetic": "miàntiáo", "glossEn": "Beef noodles", "glossFr": "Nouilles au boeuf", "detail": "¥26", "badge": "1 BOWL", "available": true },
-        { "id": "chili", "script": "辣", "phonetic": "là", "glossEn": "Chili oil", "glossFr": "Huile pimentee", "detail": "Included", "badge": "DEFAULT HOT", "available": true }
+        { "id": "noodles", "script": "面条", "phonetic": "miàntiáo", "glossEn": "Beef noodles", "glossFr": "Nouilles au bœuf", "detail": "¥26", "badge": "1 BOWL", "available": true },
+        { "id": "chili", "script": "辣", "phonetic": "là", "glossEn": "Chili oil", "glossFr": "Huile pimentée", "detail": "Included", "badge": "DEFAULT HOT", "available": true }
       ]
     },
     "frictionEvent": {
@@ -133,7 +133,7 @@
       "title": "Chaoyangmen Crossing",
       "subtitle": "Walking map - 3 min to train",
       "items": [
-        { "id": "left_turn", "script": "往左", "phonetic": "wǎng zuǒ", "glossEn": "Exit B (Left)", "glossFr": "Sortie B (Gauche)", "detail": "100m", "badge": "OPEN", "available": true },
+        { "id": "left_turn", "script": "往左", "phonetic": "wáng zuǒ", "glossEn": "Exit B (Left)", "glossFr": "Sortie B (Gauche)", "detail": "100m", "badge": "OPEN", "available": true },
         { "id": "right_turn", "script": "往右", "phonetic": "wǎng yòu", "glossEn": "Exit C (Right)", "glossFr": "Sortie C (Droite)", "detail": "180m", "badge": "ELEVATOR", "available": true }
       ]
     },
@@ -157,8 +157,8 @@
       "title": "Taxi Route",
       "subtitle": "Approaching hotel lane",
       "items": [
-        { "id": "lane", "script": "停这里", "phonetic": "tíng zhèlǐ", "glossEn": "Corner drop-off", "glossFr": "Arret au coin", "detail": "50m ahead", "badge": "CLEAR", "available": true },
-        { "id": "receipt", "script": "发票", "phonetic": "fāpiào", "glossEn": "Printed receipt", "glossFr": "Recu imprime", "detail": "¥38", "badge": "METER", "available": true }
+        { "id": "lane", "script": "停这里", "phonetic": "tíng zhèlǐ", "glossEn": "Corner drop-off", "glossFr": "Arrêt au coin", "detail": "50m ahead", "badge": "CLEAR", "available": true },
+        { "id": "receipt", "script": "发票", "phonetic": "fāpiào", "glossEn": "Printed receipt", "glossFr": "Reçu imprimé", "detail": "¥38", "badge": "METER", "available": true }
       ]
     },
     "frictionEvent": {
@@ -181,14 +181,15 @@
       "title": "Express Counter",
       "subtitle": "Scan to pay",
       "items": [
-        { "id": "water", "script": "水", "phonetic": "shuǐ", "glossEn": "Mineral water", "glossFr": "Eau minerale", "detail": "¥4", "badge": "SCANNED", "available": true },
-        { "id": "bag", "script": "袋子", "phonetic": "dàizi", "glossEn": "Carry bag", "glossFr": "Sac", "detail": "¥1", "badge": "OPTIONAL", "available": true }
+        { "id": "water", "script": "水", "phonetic": "shuǐ", "glossEn": "Mineral water", "glossFr": "Eau minérale", "detail": "¥4", "badge": "SCANNED", "available": true },
+        { "id": "bag", "script": "袋子", "phonetic": "dàizi", "glossEn": "Carry bag", "glossFr": "Sac", "detail": "¥1", "badge": "OPTIONAL", "available": true },
+        { "id": "payment", "script": "扫码", "phonetic": "sáomǎ", "glossEn": "Payment", "glossFr": "Paiement", "detail": "Card / QR", "badge": "READY", "available": true }
       ]
     },
     "frictionEvent": {
       "triggerAfterR1Count": 2,
       "bannerText": "Card terminal offline - QR scan only",
-      "propMutation": { "itemId": "bag", "badge": "QR ONLY", "available": true },
+      "propMutation": { "itemId": "payment", "badge": "QR ONLY", "available": true },
       "verbalCue": "Clerk Jing notices the card terminal is offline and explains out loud that only QR code scanning works right now, and asks if you want a bag."
     }
   },
@@ -206,7 +207,7 @@
       "subtitle": "Reservation #408",
       "items": [
         { "id": "room", "script": "房间", "phonetic": "fángjiān", "glossEn": "Quiet double room", "glossFr": "Chambre calme", "detail": "Floor 3", "badge": "READY", "available": true },
-        { "id": "breakfast", "script": "几点", "phonetic": "jǐ diǎn", "glossEn": "Breakfast hours", "glossFr": "Petit-dejeuner", "detail": "7:00-10:00", "badge": "INCLUDED", "available": true }
+        { "id": "breakfast", "script": "几点", "phonetic": "jí diǎn", "glossEn": "Breakfast hours", "glossFr": "Petit-déjeuner", "detail": "7:00-10:00", "badge": "INCLUDED", "available": true }
       ]
     },
     "frictionEvent": {
@@ -230,7 +231,7 @@
       "subtitle": "Over-the-counter desk",
       "items": [
         { "id": "med", "script": "药", "phonetic": "yào", "glossEn": "Headache relief", "glossFr": "Antidouleur", "detail": "¥25", "badge": "IN STOCK", "available": true },
-        { "id": "schedule", "script": "多久", "phonetic": "duōjiǔ", "glossEn": "Dosage interval", "glossFr": "Frequence", "detail": "Every 6h", "badge": "AFTER FOOD", "available": true }
+        { "id": "schedule", "script": "多久", "phonetic": "duōjiǔ", "glossEn": "Dosage interval", "glossFr": "Fréquence", "detail": "Every 6h", "badge": "AFTER FOOD", "available": true }
       ]
     },
     "frictionEvent": {

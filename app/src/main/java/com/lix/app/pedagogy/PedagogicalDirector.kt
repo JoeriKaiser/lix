@@ -809,7 +809,12 @@ class PedagogicalDirector(
                 detail = mutation.detailOverride ?: item.detail,
             )
         }
-        liveProp = LivePropState(current.prop.copy(items = items), true, friction.bannerText)
+        liveProp = LivePropState(
+            prop = current.prop.copy(items = items),
+            frictionTriggered = true,
+            frictionBanner = friction.bannerText,
+            mutatedItemId = mutation?.itemId,
+        )
     }
 
     private fun showsTwist(text: String, friction: FrictionEvent): Boolean {

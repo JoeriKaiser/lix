@@ -19,10 +19,12 @@ import com.lix.app.domain.port.AudioRoutingPort
 class AudioSessionCoordinator(context: Context) : AudioRoutingPort {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val routingLock = Any()
 
     private var focusRequest: AudioFocusRequest? = null
     private var deviceCallback: AudioDeviceCallback? = null
     private var preferSpeakerphone: Boolean = true
+    private var forceBuiltInSpeaker: Boolean = false
     private var acquired = false
 
     override fun acquire(
@@ -30,78 +32,102 @@ class AudioSessionCoordinator(context: Context) : AudioRoutingPort {
         onFocusPaused: () -> Unit,
         onFocusResumed: () -> Unit,
     ) {
-        preferSpeakerphone = useSpeakerphone
-        if (!acquired) {
-            val attributes = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                .build()
+        synchronized(routingLock) {
+            preferSpeakerphone = useSpeakerphone
+            forceBuiltInSpeaker = false
+            if (!acquired) {
+                val attributes = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
 
-            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
-                .setAudioAttributes(attributes)
-                .setOnAudioFocusChangeListener { change ->
-                    when (change) {
-                        AudioManager.AUDIOFOCUS_LOSS,
-                        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
-                        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK,
-                        -> {
-                            Log.i(TAG, "Audio focus lost/paused (change=$change)")
-                            onFocusPaused()
-                        }
+                val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                    .setAudioAttributes(attributes)
+                    .setOnAudioFocusChangeListener { change ->
+                        when (change) {
+                            AudioManager.AUDIOFOCUS_LOSS,
+                            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+                            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK,
+                            -> {
+                                Log.i(TAG, "Audio focus lost/paused (change=$change)")
+                                onFocusPaused()
+                            }
 
-                        AudioManager.AUDIOFOCUS_GAIN -> {
-                            Log.i(TAG, "Audio focus regained")
-                            applyRouting(preferSpeakerphone)
-                            onFocusResumed()
+                            AudioManager.AUDIOFOCUS_GAIN -> {
+                                Log.i(TAG, "Audio focus regained")
+                                synchronized(routingLock) {
+                                    if (acquired) {
+                                        applyRoutingLocked()
+                                    }
+                                }
+                                onFocusResumed()
+                            }
                         }
                     }
-                }
-                .build()
+                    .build()
 
-            audioManager.requestAudioFocus(request)
-            focusRequest = request
-            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-            registerDeviceHotSwapCallback()
-            acquired = true
+                val focusResult = audioManager.requestAudioFocus(request)
+                if (focusResult != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                    Log.w(TAG, "Audio focus request not granted (result=$focusResult)")
+                }
+                focusRequest = request
+                audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+                registerDeviceHotSwapCallbackLocked()
+                acquired = true
+            }
+            applyRoutingLocked()
         }
-        applyRouting(useSpeakerphone)
     }
 
     override fun setSpeakerphone(enabled: Boolean) {
-        preferSpeakerphone = enabled
-        applyRouting(enabled)
+        synchronized(routingLock) {
+            preferSpeakerphone = enabled
+            forceBuiltInSpeaker = enabled
+            if (acquired) {
+                applyRoutingLocked()
+            }
+        }
     }
 
     override fun release() {
-        if (!acquired) return
-        unregisterDeviceHotSwapCallback()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            audioManager.clearCommunicationDevice()
-        } else {
-            // API 29-30 fallback before setCommunicationDevice/clearCommunicationDevice existed.
-            @Suppress("DEPRECATION")
-            audioManager.isSpeakerphoneOn = false
+        synchronized(routingLock) {
+            if (!acquired) return
+            unregisterDeviceHotSwapCallbackLocked()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                audioManager.clearCommunicationDevice()
+            } else {
+                // API 29-30 fallback before setCommunicationDevice/clearCommunicationDevice existed.
+                @Suppress("DEPRECATION")
+                audioManager.isSpeakerphoneOn = false
+            }
+            audioManager.mode = AudioManager.MODE_NORMAL
+            focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+            focusRequest = null
+            forceBuiltInSpeaker = false
+            acquired = false
         }
-        audioManager.mode = AudioManager.MODE_NORMAL
-        focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
-        focusRequest = null
-        acquired = false
     }
 
-    private fun registerDeviceHotSwapCallback() {
+    private fun registerDeviceHotSwapCallbackLocked() {
         if (deviceCallback != null) return
         val callback = object : AudioDeviceCallback() {
             override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
-                if (acquired && addedDevices.any { it.isExternalHeadset() }) {
-                    Log.i(TAG, "External headset connected mid-call; re-evaluating communication route")
-                    applyRouting(enabled = false)
+                synchronized(routingLock) {
+                    if (acquired && addedDevices.any { it.isExternalHeadset() }) {
+                        Log.i(TAG, "External headset connected mid-call; routing to headset")
+                        forceBuiltInSpeaker = false
+                        applyRoutingLocked()
+                    }
                 }
             }
 
             override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
-                if (acquired && removedDevices.any { it.isExternalHeadset() }) {
-                    Log.i(TAG, "External headset disconnected mid-call; restoring preferred route")
-                    applyRouting(enabled = preferSpeakerphone)
+                synchronized(routingLock) {
+                    if (acquired && removedDevices.any { it.isExternalHeadset() }) {
+                        Log.i(TAG, "External headset disconnected mid-call; restoring preferred route")
+                        forceBuiltInSpeaker = false
+                        applyRoutingLocked()
+                    }
                 }
             }
         }
@@ -109,18 +135,18 @@ class AudioSessionCoordinator(context: Context) : AudioRoutingPort {
         audioManager.registerAudioDeviceCallback(callback, mainHandler)
     }
 
-    private fun unregisterDeviceHotSwapCallback() {
+    private fun unregisterDeviceHotSwapCallbackLocked() {
         deviceCallback?.let { audioManager.unregisterAudioDeviceCallback(it) }
         deviceCallback = null
     }
 
-    private fun applyRouting(enabled: Boolean) {
+    private fun applyRoutingLocked() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val devices = audioManager.availableCommunicationDevices
             val externalHeadset = devices.firstOrNull { it.isExternalHeadset() }
             val targetDevice = when {
-                !enabled && externalHeadset != null -> externalHeadset
-                enabled -> devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                externalHeadset != null && !forceBuiltInSpeaker -> externalHeadset
+                preferSpeakerphone -> devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
                 else -> devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
             }
             if (targetDevice != null) {
@@ -132,7 +158,7 @@ class AudioSessionCoordinator(context: Context) : AudioRoutingPort {
         } else {
             // API 29-30 fallback before setCommunicationDevice existed.
             @Suppress("DEPRECATION")
-            audioManager.isSpeakerphoneOn = enabled
+            audioManager.isSpeakerphoneOn = preferSpeakerphone
         }
     }
 

@@ -114,6 +114,8 @@ class MainActivity : ComponentActivity() {
                     onDismissPlacementResult = viewModel::dismissPlacementResult,
                     onSaveSettings = viewModel::saveSettings,
                     onDismissError = viewModel::dismissError,
+                    onPlayMemoryPhrase = viewModel::playMemoryPhrase,
+                    onStopMemoryPhrase = viewModel::stopMemoryPhrasePlayback,
                 )
             }
         }

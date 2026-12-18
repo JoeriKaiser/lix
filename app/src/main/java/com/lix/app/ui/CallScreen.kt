@@ -67,6 +67,7 @@ import com.lix.app.domain.model.DirectorHudSnapshot
 import com.lix.app.domain.model.EpisodeDefinition
 import com.lix.app.domain.model.ProficiencyLevel
 import com.lix.app.domain.model.QuickAction
+import com.lix.app.domain.model.SkillItem
 import com.lix.app.domain.model.Speaker
 import com.lix.app.domain.model.TaperingStage
 import com.lix.app.domain.model.TargetLanguage
@@ -100,6 +101,8 @@ fun CallScreen(
     onDismissPlacementResult: () -> Unit,
     onSaveSettings: (apiKey: String, modelId: String, voiceName: String, bridge: BridgeLanguage, silenceGate: Boolean) -> Unit,
     onDismissError: () -> Unit,
+    onPlayMemoryPhrase: (SkillItem) -> Unit = {},
+    onStopMemoryPhrase: () -> Unit = {},
 ) {
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showHistory by rememberSaveable { mutableStateOf(false) }
@@ -287,9 +290,15 @@ fun CallScreen(
             memory = state.learnerMemory,
             latestScorecard = state.latestScorecard,
             sessions = state.recentSessions,
-            onDismiss = { showHistory = false },
+            onDismiss = {
+                onStopMemoryPhrase()
+                showHistory = false
+            },
             phonetics = phonetics,
             displayMode = state.scriptDisplayMode,
+            canPlayAudio = state.hasApiKey,
+            loadingPhraseId = state.loadingPhraseId,
+            onPlayPhrase = onPlayMemoryPhrase,
         )
     }
 }

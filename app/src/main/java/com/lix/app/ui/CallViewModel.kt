@@ -25,7 +25,9 @@ import com.lix.app.domain.model.TargetLanguage
 import com.lix.app.domain.model.TranscriptEntry
 import com.lix.app.domain.model.WhisperHint
 import com.lix.app.domain.port.AppPreferencesPort
+import com.lix.app.domain.port.ClipPlaybackPort
 import com.lix.app.domain.port.EpisodeCatalogPort
+import com.lix.app.domain.port.ReferenceTtsPort
 import com.lix.app.domain.port.SessionRepository
 import com.lix.app.phonetics.MandarinPhoneticsEngine
 import com.lix.app.session.ReplayFixCoordinator
@@ -38,6 +40,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -79,6 +82,7 @@ data class CallUiState(
     val voiceName: String = "Aoede",
     val recentSessions: List<SessionRecord> = emptyList(),
     val learnerMemory: LearnerMemory? = null,
+    val loadingPhraseId: String? = null,
 )
 
 class CallViewModel(
@@ -88,6 +92,8 @@ class CallViewModel(
     private val repository: SessionRepository,
     private val episodeCatalog: EpisodeCatalogPort,
     val mandarinPhonetics: MandarinPhoneticsEngine,
+    private val referenceTts: ReferenceTtsPort? = null,
+    private val clipPlayer: ClipPlaybackPort? = null,
 ) : ViewModel() {
 
     private val selectedLanguage = MutableStateFlow(TargetLanguage.fromCode(preferences.getLanguageCode()))
@@ -97,8 +103,10 @@ class CallViewModel(
     private val apiKey = MutableStateFlow(preferences.getApiKey())
     private val modelId = MutableStateFlow(preferences.getModelId())
     private val voiceName = MutableStateFlow(preferences.getVoiceName())
+    private val loadingPhraseId = MutableStateFlow<String?>(null)
     private val history = MutableStateFlow<HistorySnapshot?>(null)
     private var historyRefresh: Job? = null
+    private var phrasePlaybackJob: Job? = null
 
     private val settingsFlow = combine(
         selectedLanguage,
@@ -124,6 +132,7 @@ class CallViewModel(
         controller.directorHud,
         scriptDisplayMode,
         controller.whisperHint,
+        loadingPhraseId,
         combine(
             controller.debriefSummary,
             replayFixCoordinator.state,
@@ -138,13 +147,14 @@ class CallViewModel(
             )
             hydratedDebrief to p
         },
-    ) { hud, mode, hint, debriefAndPlacement ->
+    ) { hud, mode, hint, loadingPhrase, debriefAndPlacement ->
         DirectorUiSnapshot(
             hud = hud,
             displayMode = mode,
             whisperHint = hint,
             debrief = debriefAndPlacement.first,
             placement = debriefAndPlacement.second,
+            loadingPhraseId = loadingPhrase,
         )
     }
 
@@ -196,6 +206,7 @@ class CallViewModel(
             voiceName = cfg.voiceName,
             recentSessions = data?.sessions.orEmpty(),
             learnerMemory = data?.memory,
+            loadingPhraseId = dirUi.loadingPhraseId,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -236,6 +247,7 @@ class CallViewModel(
 
     fun selectLanguage(language: TargetLanguage) {
         if (language == selectedLanguage.value) return
+        stopMemoryPhrasePlayback()
         dismissDebrief()
         dismissPlacementResult()
         selectedLanguage.value = language
@@ -283,6 +295,7 @@ class CallViewModel(
     fun startEpisode(episode: EpisodeDefinition) {
         val language = selectedLanguage.value
         if (episode.languageCode != language.code) return
+        stopMemoryPhrasePlayback()
         replayFixCoordinator.stopAndClear()
         controller.startSession(
             language = language,
@@ -305,6 +318,7 @@ class CallViewModel(
     }
 
     fun startFreePractice() {
+        stopMemoryPhrasePlayback()
         replayFixCoordinator.stopAndClear()
         controller.startSession(
             language = selectedLanguage.value,
@@ -314,8 +328,54 @@ class CallViewModel(
     }
 
     fun startPlacementCall() {
+        stopMemoryPhrasePlayback()
         replayFixCoordinator.stopAndClear()
         controller.startPlacementSession(selectedLanguage.value)
+    }
+
+    fun playMemoryPhrase(skill: SkillItem) {
+        val tts = referenceTts ?: return
+        val player = clipPlayer ?: return
+        val callState = controller.callState.value
+        if (callState is CallState.Active || callState is CallState.Connecting) return
+        val key = preferences.getApiKey().trim()
+        if (key.isEmpty()) return
+
+        phrasePlaybackJob?.cancel()
+        player.stop()
+        loadingPhraseId.value = skill.id
+        val language = TargetLanguage.fromCode(skill.languageCode)
+        val sessionCount = history.value?.takeIf { it.language == language }?.sessions?.size ?: 0
+        phrasePlaybackJob = viewModelScope.launch {
+            try {
+                val clip = loadLogged("fetch phrase audio") {
+                    tts.getReferenceClip(
+                        apiKey = key,
+                        language = language,
+                        itemId = skill.id,
+                        phraseText = skill.targetScript,
+                        completedSessionCount = sessionCount,
+                    )
+                }
+                val canStillPlay = isActive &&
+                    controller.callState.value !is CallState.Active &&
+                    controller.callState.value !is CallState.Connecting
+                if (canStillPlay && clip != null && clip.wavBytes.isNotEmpty()) {
+                    player.playWav(clip.wavBytes, speed = 1.0f)
+                }
+            } finally {
+                if (loadingPhraseId.value == skill.id) {
+                    loadingPhraseId.value = null
+                }
+            }
+        }
+    }
+
+    fun stopMemoryPhrasePlayback() {
+        phrasePlaybackJob?.cancel()
+        phrasePlaybackJob = null
+        loadingPhraseId.value = null
+        clipPlayer?.stop()
     }
 
     fun endCall() = controller.endSession()
@@ -338,6 +398,7 @@ class CallViewModel(
     fun dismissError() = controller.dismissError()
 
     override fun onCleared() {
+        stopMemoryPhrasePlayback()
         replayFixCoordinator.stopAndClear()
         super.onCleared()
     }
@@ -404,6 +465,7 @@ class CallViewModel(
         val whisperHint: WhisperHint?,
         val debrief: CallDebriefSummary?,
         val placement: PlacementResult?,
+        val loadingPhraseId: String? = null,
     )
 
     companion object {
@@ -427,6 +489,8 @@ class CallViewModel(
                         repository = container.sessionRepository,
                         episodeCatalog = container.episodeCatalog,
                         mandarinPhonetics = container.mandarinPhonetics,
+                        referenceTts = container.referenceTts,
+                        clipPlayer = container.clipPlayer,
                     ) as T
             }
     }

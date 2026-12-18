@@ -18,11 +18,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -68,9 +71,13 @@ fun HistoryBottomSheet(
     onDismiss: () -> Unit,
     phonetics: MandarinPhoneticsEngine? = null,
     displayMode: ScriptDisplayMode = ScriptDisplayMode.PINYIN_FIRST,
+    canPlayAudio: Boolean = false,
+    loadingPhraseId: String? = null,
+    onPlayPhrase: ((SkillItem) -> Unit)? = null,
 ) {
     val formatter = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
     val reducedMotion = LocalReducedMotion.current
+    val nowMs = remember(skillItems) { System.currentTimeMillis() }
     val activeSkills = remember(skillItems) {
         skillItems.filter { it.masteryStage != MasteryStage.NEW }
             .sortedByDescending { it.masteryStage.ordinal }
@@ -124,6 +131,8 @@ fun HistoryBottomSheet(
                         ) {
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 activeSkills.forEachIndexed { idx, skill ->
+                                    val isDue = skill.dueAtMs in 1L..nowMs
+                                    val isLoadingAudio = loadingPhraseId == skill.id
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -131,7 +140,10 @@ fun HistoryBottomSheet(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Column(modifier = Modifier.weight(1f)) {
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
                                             val phraseTitle = if (skill.sandhiPhonetic.isBlank() ||
                                                 skill.sandhiPhonetic.equals(skill.targetScript, ignoreCase = true)
                                             ) {
@@ -150,17 +162,59 @@ fun HistoryBottomSheet(
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = LixColors.TextSecondary,
                                             )
+                                            if (skill.orthographyNote.isNotBlank()) {
+                                                Text(
+                                                    text = skill.orthographyNote,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = LixColors.Amber,
+                                                )
+                                            }
                                         }
-                                        Spacer(modifier = Modifier.width(12.dp))
-                                        Text(
-                                            text = skill.masteryStage.displayLabel,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = when (skill.masteryStage) {
-                                                MasteryStage.GRADUATED -> LixColors.Jade
-                                                MasteryStage.CONSOLIDATING -> LixColors.Amber
-                                                else -> LixColors.TextSecondary
-                                            },
-                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Column(horizontalAlignment = Alignment.End) {
+                                                Text(
+                                                    text = skill.masteryStage.displayLabel,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = when (skill.masteryStage) {
+                                                        MasteryStage.GRADUATED -> LixColors.Jade
+                                                        MasteryStage.CONSOLIDATING -> LixColors.Amber
+                                                        else -> LixColors.TextSecondary
+                                                    },
+                                                )
+                                                if (isDue) {
+                                                    Text(
+                                                        text = "Due",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = LixColors.Jade,
+                                                    )
+                                                }
+                                            }
+                                            if (onPlayPhrase != null) {
+                                                IconButton(
+                                                    onClick = { onPlayPhrase(skill) },
+                                                    enabled = canPlayAudio && !isLoadingAudio,
+                                                ) {
+                                                    if (isLoadingAudio) {
+                                                        CircularProgressIndicator(
+                                                            color = LixColors.Jade,
+                                                            strokeWidth = 2.dp,
+                                                            modifier = Modifier.size(18.dp),
+                                                        )
+                                                    } else {
+                                                        Icon(
+                                                            imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                                                            contentDescription = "Hear native pronunciation for ${skill.targetScript}",
+                                                            tint = if (canPlayAudio) LixColors.Jade else LixColors.TextSecondary.copy(alpha = 0.45f),
+                                                            modifier = Modifier.size(20.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                     if (idx < activeSkills.lastIndex) {
                                         HorizontalDivider(

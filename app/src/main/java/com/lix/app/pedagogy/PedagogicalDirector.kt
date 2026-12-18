@@ -118,7 +118,7 @@ class PedagogicalDirector(
     private var sawUserTurn = false
     private var userAskedForHelp = false
     private var reasonHelp = false
-    private var clarityNoteSent = false
+    private var clarityLastSteeredExchange = Int.MIN_VALUE
     private var pendingFeedback: Feedback? = null
     private var twistPresented = false
     private var twistResponse = false
@@ -458,7 +458,12 @@ class PedagogicalDirector(
         }
     }
 
-    fun onTutorTurnComplete(tutorTranscript: String, nowMs: Long, canSteer: Boolean = true): TutorTurnSteeringOutcome {
+    fun onTutorTurnComplete(
+        tutorTranscript: String,
+        nowMs: Long,
+        canSteer: Boolean = true,
+        interruptedTranscript: String = "",
+    ): TutorTurnSteeringOutcome {
         if (finished != null) return TutorTurnSteeringOutcome(hud = currentHud())
         val hadUser = sawUserTurn
         val helping = userAskedForHelp
@@ -467,13 +472,19 @@ class PedagogicalDirector(
         userAskedForHelp = false
         reasonHelp = false
         val text = tutorTranscript.trim()
+        val interruptedPartial = interruptedTranscript.trim()
         if (hadUser && text.isNotEmpty()) pacing.completeExchange()
         val intended = pendingIntent
         pendingIntent = null
         val introCandidate = pacing.pendingIntroduction
-        val introExposed = introCandidate != null && text.isNotEmpty() &&
-            matcher.matchesTarget(text, introCandidate.skill, activeLanguage)
-        val intro = pacing.observeIntroduction(introExposed, nowMs)
+        val introSource = text.ifEmpty { interruptedPartial }
+        val introExposed = introCandidate != null && introSource.isNotEmpty() &&
+            matcher.matchesTarget(introSource, introCandidate.skill, activeLanguage)
+        val intro = if (text.isEmpty() && interruptedPartial.isNotEmpty() && !introExposed) {
+            null
+        } else {
+            pacing.observeIntroduction(introExposed, nowMs)
+        }
         if (intro != null) {
             practiceVocabulary.add(intro.skill)
             activeItemId = intro.skill.id
@@ -500,7 +511,7 @@ class PedagogicalDirector(
         }
         val unansweredReason = helpingWithReason && !REASON_REQUEST.containsMatchIn(text)
         val clarityNeeded = vocabularyRepair || unansweredReason
-        if (text.isNotEmpty() && !clarityNeeded) clarityNoteSent = false
+        if (text.isNotEmpty() && !clarityNeeded) clarityLastSteeredExchange = Int.MIN_VALUE
         val friction = activeEpisode?.frictionEvent
         if (!twistPresented && liveProp?.frictionTriggered == true && friction != null && showsTwist(text, friction)) {
             twistPresented = true
@@ -509,8 +520,10 @@ class PedagogicalDirector(
         pacing.checkWindows(nowMs, allowRelease = text.isNotEmpty())
         if (!canSteer || text.isEmpty()) return skip(if (canSteer) "no_output" else "busy")
         if (clarityNeeded) {
-            if (clarityNoteSent) return skip("clarity_pending")
-            clarityNoteSent = true
+            if (clarityLastSteeredExchange != Int.MIN_VALUE && pacing.exchanges < clarityLastSteeredExchange + 2) {
+                return skip("clarity_pending")
+            }
+            clarityLastSteeredExchange = pacing.exchanges
             return steer(
                 kind = "stage0_guardrail",
                 directive = "Answer any clarification first in ${activeBridge.displayName}. Stay in scene and replace the unfamiliar wording with a familiar reaction and one short, answerable question. If a new term is needed, explicitly state its meaning aloud in ${activeBridge.displayName}." +
@@ -834,7 +847,7 @@ class PedagogicalDirector(
         sawUserTurn = false
         userAskedForHelp = false
         reasonHelp = false
-        clarityNoteSent = false
+        clarityLastSteeredExchange = Int.MIN_VALUE
         pendingFeedback = null
         twistPresented = false
         twistResponse = false

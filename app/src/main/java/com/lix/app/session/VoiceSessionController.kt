@@ -163,6 +163,7 @@ class VoiceSessionController(
     private var tutorInProgress = false
     private var tutorCompletionPending = false
     private var tutorInterrupted = false
+    private var interruptedTutorTranscript = ""
     private var tutorOutputWasInaudible = false
     private var tutorTranscriptEntryId: Long? = null
     private var lastTutorDelta: String? = null
@@ -337,6 +338,7 @@ class VoiceSessionController(
         tutorInProgress = false
         tutorCompletionPending = false
         tutorInterrupted = false
+        interruptedTutorTranscript = ""
         tutorOutputWasInaudible = false
         tutorTranscriptEntryId = null
         lastTutorDelta = null
@@ -826,6 +828,7 @@ class VoiceSessionController(
                 invalidateLearnerContext(partialText)
                 learnerTurn?.overlapsPriorTutor = false
                 tutorInterrupted = true
+                interruptedTutorTranscript = partialText
                 tutorInProgress = false
                 tutorTranscriptEntryId = null
                 lastTutorDelta = null
@@ -841,6 +844,7 @@ class VoiceSessionController(
                 if (!tutorCompletionPending && !hasUnfinalizedAnswer) return
                 val tutorTranscript = transcriptText(tutorTranscriptEntryId)
                 val interrupted = tutorInterrupted
+                val interruptedPartial = interruptedTutorTranscript
                 val heardTutor = !interrupted && !tutorOutputWasInaudible
                 if (!interrupted && hasUnfinalizedAnswer && learnerTurn?.overlapsPriorTutor == false) {
                     evaluatePendingUserTurn(call)
@@ -849,6 +853,7 @@ class VoiceSessionController(
                 tutorCompletionPending = false
                 tutorInProgress = false
                 tutorInterrupted = false
+                interruptedTutorTranscript = ""
                 tutorOutputWasInaudible = false
                 tutorTranscriptEntryId = null
                 lastTutorDelta = null
@@ -866,6 +871,7 @@ class VoiceSessionController(
                         nowMs = call.nowMs(),
                         canSteer = heardTutor && !userSpeakingFlag.get() && learnerTurn == null &&
                             !mutedFlag.get() && !focusPausedFlag.get(),
+                        interruptedTranscript = if (interrupted) interruptedPartial else "",
                     )
                     _directorHud.value = steering.hud
                     if (steering.hud.activeTargetPhrase != prevPhrase) _whisperHint.value = null
@@ -923,6 +929,7 @@ class VoiceSessionController(
             tutorCompletionPending = true
             if (tutorInterrupted) tutorOutputWasInaudible = false
             tutorInterrupted = false
+            interruptedTutorTranscript = ""
             nextTutorContext = TutorContext()
             if (learnerTurn?.entryId == null && !userSpeakingFlag.get()) discardLearnerTurn()
         }
@@ -1043,6 +1050,7 @@ class VoiceSessionController(
         tutorInProgress = false
         tutorCompletionPending = false
         tutorInterrupted = false
+        interruptedTutorTranscript = ""
         tutorOutputWasInaudible = false
         tutorTranscriptEntryId = null
         lastTutorDelta = null

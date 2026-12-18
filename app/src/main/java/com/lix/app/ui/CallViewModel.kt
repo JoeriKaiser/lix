@@ -252,6 +252,8 @@ class CallViewModel(
         dismissPlacementResult()
         selectedLanguage.value = language
         preferences.setLanguageCode(language.code)
+        selectedLevel.value = ProficiencyLevel.fromId(preferences.getLevelId())
+        voiceName.value = preferences.getVoiceName()
         refreshHistoryAndMemory()
     }
 
@@ -280,9 +282,7 @@ class CallViewModel(
         if (cleanedModel.isNotEmpty()) {
             preferences.setModelId(cleanedModel)
         }
-        if (cleanedVoice.isNotEmpty()) {
-            preferences.setVoiceName(cleanedVoice)
-        }
+        preferences.setVoiceName(cleanedVoice)
         preferences.setBridgeLanguageCode(newBridgeLanguage.code)
         controller.setSilenceGateEnabled(silenceGateEnabled)
 
@@ -290,6 +290,9 @@ class CallViewModel(
         modelId.value = preferences.getModelId()
         voiceName.value = preferences.getVoiceName()
         selectedBridgeLanguage.value = newBridgeLanguage
+        if (cleanedKey.isNotEmpty() && controller.callState.value is CallState.Error) {
+            controller.dismissError()
+        }
     }
 
     fun startEpisode(episode: EpisodeDefinition) {
@@ -396,6 +399,9 @@ class CallViewModel(
     }
     fun dismissPlacementResult() = controller.dismissPlacementResult()
     fun dismissError() = controller.dismissError()
+    fun onAudioPermissionDenied() {
+        controller.reportError("Microphone permission is needed for voice calls. Enable it in Android Settings.")
+    }
 
     override fun onCleared() {
         stopMemoryPhrasePlayback()

@@ -51,6 +51,7 @@ class MainActivity : ComponentActivity() {
                         if (action != null) action() else viewModel.startCall()
                     } else {
                         pendingLaunchAction = null
+                        viewModel.onAudioPermissionDenied()
                     }
                 }
 

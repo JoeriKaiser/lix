@@ -683,6 +683,12 @@ class VoiceSessionController(
         _placementResult.value = null
     }
 
+    fun reportError(message: String): Unit = synchronized(controlLock) {
+        if (_callState.value !is CallState.Connecting && _callState.value !is CallState.Active) {
+            _callState.value = CallState.Error(message)
+        }
+    }
+
     fun dismissError(): Unit = synchronized(controlLock) {
         if (_callState.value is CallState.Error) {
             _callState.value = CallState.Idle

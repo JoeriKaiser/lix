@@ -548,6 +548,7 @@ class VoiceSessionController(
                         crossSessionColdWins = frozenReport.crossSessionColdWins,
                         completedSessionCount = finishedPlan.completedSessionCount,
                         replayFixItems = capturedReplayItems,
+                        notesPending = apiKey.isNotBlank(),
                         episodeCompleted = episodeId?.let { frozenReport.episodeCompleted },
                     )
                 }
@@ -566,18 +567,22 @@ class VoiceSessionController(
                     )
                 }
 
+                val notes = analysis?.annotatedNotes?.trim().orEmpty()
                 if (analysis != null) {
                     runLogged("save learner memory") { repository.saveLearnerMemory(analysis.updatedMemory) }
-                    if (analysis.annotatedNotes.isNotBlank()) {
+                    if (notes.isNotBlank()) {
                         runLogged("update session annotated summary") {
-                            repository.updateSessionAnnotatedSummary(savedSessionId, analysis.annotatedNotes)
+                            repository.updateSessionAnnotatedSummary(savedSessionId, notes)
                         }
-                        synchronized(controlLock) {
-                            val currentDebrief = _debriefSummary.value
-                            if (currentDebrief?.sessionId == savedSessionId) {
-                                _debriefSummary.value = currentDebrief.copy(annotatedNotes = analysis.annotatedNotes)
-                            }
-                        }
+                    }
+                }
+                synchronized(controlLock) {
+                    val currentDebrief = _debriefSummary.value
+                    if (currentDebrief?.sessionId == savedSessionId) {
+                        _debriefSummary.value = currentDebrief.copy(
+                            annotatedNotes = notes.ifBlank { currentDebrief.annotatedNotes },
+                            notesPending = false,
+                        )
                     }
                 }
             }

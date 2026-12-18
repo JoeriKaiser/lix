@@ -25,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,7 +69,7 @@ fun ProgressiveTranscriptContent(
     phonetics: MandarinPhoneticsEngine,
     onPeek: () -> Unit,
 ) {
-    var peeked by remember(entry.id) { mutableStateOf(false) }
+    var peeked by rememberSaveable(entry.id) { mutableStateOf(false) }
 
     val shouldMask = maskTutorText &&
         entry.speaker == Speaker.TUTOR &&
@@ -92,8 +93,13 @@ fun ProgressiveTranscriptContent(
                 modifier = Modifier.size(18.dp),
             )
             Spacer(modifier = Modifier.width(8.dp))
+            val peekPrompt = if (language == TargetLanguage.MANDARIN) {
+                "Tap to peek Pinyin"
+            } else {
+                "Tap to peek transcript"
+            }
             Text(
-                text = if (entry.isFinal) "Tap to peek Pinyin" else "Listen first · tap to peek",
+                text = if (entry.isFinal) peekPrompt else "Listen first · tap to peek",
                 style = MaterialTheme.typography.bodyMedium,
                 color = LixColors.TextSecondary,
             )

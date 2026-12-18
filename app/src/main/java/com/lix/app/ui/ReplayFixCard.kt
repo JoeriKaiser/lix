@@ -93,8 +93,15 @@ fun ReplayFixCard(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    val phraseTitle = if (item.sandhiPhonetic.isBlank() ||
+                        item.sandhiPhonetic.equals(item.targetScript, ignoreCase = true)
+                    ) {
+                        item.targetScript
+                    } else {
+                        "${item.sandhiPhonetic}  ${item.targetScript}"
+                    }
                     Text(
-                        text = "${item.sandhiPhonetic}  ${item.targetScript}",
+                        text = phraseTitle,
                         style = MaterialTheme.typography.titleMedium,
                         color = LixColors.TextPrimary,
                         modifier = Modifier.semantics { heading() },
@@ -211,12 +218,12 @@ private fun ReplayFeedback(item: ReplayFixItem, nativeReady: Boolean, userReady:
     val comparison = item.comparison.takeIf { canShowComparison }
     val nativeStatus = when {
         item.isRecordingRetry || nativeReady -> null
-        item.isLoadingNative -> "Loading native audio…"
+        item.isLoadingNative -> "Loading native audio..."
         else -> item.nativeError.ifBlank { "Native audio is unavailable." }
     }
     val feedback = when {
         item.isRecordingRetry -> "Say just this phrase."
-        item.isAnalyzingPitch -> nativeStatus ?: "Comparing pitch…"
+        item.isAnalyzingPitch -> nativeStatus ?: "Comparing pitch..."
         !item.contourComparable -> if (nativeReady) {
             "Part of the phrase is missing, so there's no pitch comparison. Listen for the full phrase."
         } else {

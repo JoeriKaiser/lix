@@ -118,6 +118,7 @@ data class CallDebriefSummary(
     val completedSessionCount: Int = 0,
     val replayFixItems: List<ReplayFixItem> = emptyList(),
     val annotatedNotes: String = "",
+    val notesPending: Boolean = false,
     val episodeCompleted: Boolean? = null,
 )
 

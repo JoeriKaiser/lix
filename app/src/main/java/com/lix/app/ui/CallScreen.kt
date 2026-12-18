@@ -1,5 +1,6 @@
 package com.lix.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -43,6 +44,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -99,11 +101,19 @@ fun CallScreen(
     onSaveSettings: (apiKey: String, modelId: String, voiceName: String, bridge: BridgeLanguage, silenceGate: Boolean) -> Unit,
     onDismissError: () -> Unit,
 ) {
-    var showSettings by remember { mutableStateOf(false) }
-    var showHistory by remember { mutableStateOf(false) }
-    var showLanguagePicker by remember { mutableStateOf(false) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+    var showHistory by rememberSaveable { mutableStateOf(false) }
+    var showLanguagePicker by rememberSaveable { mutableStateOf(false) }
 
     val isCallInProgress = state.callState is CallState.Active || state.callState is CallState.Connecting
+
+    BackHandler(enabled = !isCallInProgress && (state.placementResult != null || state.debriefSummary != null)) {
+        if (state.placementResult != null) {
+            onDismissPlacementResult()
+        } else {
+            onDismissDebrief()
+        }
+    }
 
     fun guardedLaunch(action: () -> Unit) {
         if (!state.hasApiKey) {
@@ -586,11 +596,17 @@ private fun IdleOrConnectingStage(
 
         Spacer(modifier = Modifier.height(8.dp))
 
+        val newPhraseCap = if (state.selectedLanguage == TargetLanguage.SPANISH) "4-6" else "3-4"
         val subtext = when {
-            !state.hasApiKey -> "Add a Gemini API key in Settings or local.properties to begin."
-            state.graduatedSkillCount > 0 -> "${state.graduatedSkillCount} graduated phrases (${state.activeSkillCount} in FSRS). Director caps new chunks at 3-4 per call."
-            state.activeSkillCount > 0 -> "${state.activeSkillCount} phrases in spoken FSRS. Audio-first Peek Pinyin active."
-            else -> "Director-paced immersion (max 3-4 chunks per call). Bridge: ${state.selectedBridgeLanguage.displayName}."
+            !state.hasApiKey -> "Add a Gemini API key in Settings to begin."
+            state.directorHud.isPlacementSession -> "Answer 4 short spoken questions at your natural pace."
+            state.directorHud.isFluencySession -> "Fluency review with phrases you already practiced."
+            state.graduatedSkillCount > 0 -> "${state.graduatedSkillCount} mastered phrases (${state.activeSkillCount} active). Up to $newPhraseCap new phrases this call."
+            state.activeSkillCount > 0 -> {
+                val peekHint = if (state.selectedLanguage == TargetLanguage.MANDARIN) " Tap any tutor line to peek Pinyin." else " Tap any tutor line to peek the transcript."
+                "${state.activeSkillCount} phrases in memory.$peekHint"
+            }
+            else -> "Up to $newPhraseCap new phrases this call. Coaching language: ${state.selectedBridgeLanguage.displayName}."
         }
         Text(
             text = subtext,
@@ -623,7 +639,11 @@ private fun TranscriptList(
 
     LaunchedEffect(entries.size, entries.lastOrNull()?.text) {
         if (entries.isNotEmpty()) {
-            listState.animateScrollToItem(entries.lastIndex)
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index
+            val nearBottom = lastVisible == null || lastVisible >= entries.lastIndex - 1
+            if (nearBottom) {
+                listState.animateScrollToItem(entries.lastIndex)
+            }
         }
     }
 

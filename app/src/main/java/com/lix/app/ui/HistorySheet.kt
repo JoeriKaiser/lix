@@ -109,8 +109,15 @@ fun HistoryBottomSheet(
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
+                                            val phraseTitle = if (skill.sandhiPhonetic.isBlank() ||
+                                                skill.sandhiPhonetic.equals(skill.targetScript, ignoreCase = true)
+                                            ) {
+                                                skill.targetScript
+                                            } else {
+                                                "${skill.sandhiPhonetic}  ${skill.targetScript}"
+                                            }
                                             Text(
-                                                text = "${skill.sandhiPhonetic}  ${skill.targetScript}",
+                                                text = phraseTitle,
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = LixColors.TextPrimary,

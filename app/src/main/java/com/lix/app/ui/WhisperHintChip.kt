@@ -67,12 +67,25 @@ fun WhisperHintBanner(
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = if (hint.step == 1) {
+                    val cueLine = if (hint.step == 1) {
+                        val showScript = hint.cueHanzi.isNotBlank() &&
+                            !hint.cuePhonetic.startsWith(hint.cueHanzi, ignoreCase = true)
+                        if (showScript) {
                             "Starts with ${hint.cuePhonetic} (${hint.cueHanzi})"
                         } else {
+                            "Starts with ${hint.cuePhonetic}"
+                        }
+                    } else {
+                        val sameScript = hint.cueHanzi.isBlank() ||
+                            hint.cuePhonetic.equals(hint.cueHanzi, ignoreCase = true)
+                        if (sameScript) {
+                            "${hint.cuePhonetic} · ${hint.gloss}"
+                        } else {
                             "${hint.cuePhonetic} · ${hint.cueHanzi} · ${hint.gloss}"
-                        },
+                        }
+                    }
+                    Text(
+                        text = cueLine,
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = LixColors.TextPrimary,

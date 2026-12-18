@@ -48,7 +48,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.lix.app.domain.model.CallState
+import com.lix.app.domain.model.InCallItemStage
 import com.lix.app.domain.model.QuickAction
+import com.lix.app.domain.model.TurnPhase
 import com.lix.app.ui.theme.LixColors
 import com.lix.app.ui.theme.LocalReducedMotion
 
@@ -64,10 +66,13 @@ fun BottomCallDock(
 ) {
     val isActive = state.callState is CallState.Active
     val isConnecting = state.callState is CallState.Connecting
+    val isReconnecting = (state.callState as? CallState.Active)?.phase == TurnPhase.RECONNECTING
     val inCall = isActive || isConnecting
     val showHintButton = isActive &&
         !state.directorHud.isPlacementSession &&
-        state.directorHud.activeTargetPhrase.isNotBlank()
+        state.directorHud.activeTargetPhrase.isNotBlank() &&
+        state.directorHud.activeTargetStage != InCallItemStage.PENDING
+    val showQuickActions = isActive && !state.directorHud.isPlacementSession
     val reducedMotion = LocalReducedMotion.current
     val endInteraction = remember { MutableInteractionSource() }
 
@@ -97,60 +102,65 @@ fun BottomCallDock(
 
         if (isActive) {
             MicAmplitudeBar(level = state.metrics.inputLevel, muted = state.isMuted)
-            Spacer(modifier = Modifier.height(10.dp))
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(horizontal = 2.dp),
-            ) {
-                if (showHintButton) {
-                    item(key = "whisper_hint") {
-                        val hintOpen = state.whisperHint != null
-                        Surface(
-                            onClick = onRequestWhisperHint,
-                            color = if (hintOpen) LixColors.AmberContainer else LixColors.SurfaceElevated,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(
-                                1.dp,
-                                if (hintOpen) LixColors.Amber.copy(alpha = 0.6f) else LixColors.Border,
-                            ),
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            if (showHintButton || showQuickActions) {
+                Spacer(modifier = Modifier.height(10.dp))
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(horizontal = 2.dp),
+                ) {
+                    if (showHintButton) {
+                        item(key = "whisper_hint") {
+                            val hintOpen = state.whisperHint != null
+                            Surface(
+                                onClick = onRequestWhisperHint,
+                                color = if (hintOpen) LixColors.AmberContainer else LixColors.SurfaceElevated,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (hintOpen) LixColors.Amber.copy(alpha = 0.6f) else LixColors.Border,
+                                ),
+                                modifier = Modifier.heightIn(min = 48.dp),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.TipsAndUpdates,
-                                    contentDescription = null,
-                                    tint = LixColors.Amber,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = if (hintOpen) "More hint" else "Hint",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (hintOpen) LixColors.Amber else LixColors.TextPrimary,
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.TipsAndUpdates,
+                                        contentDescription = null,
+                                        tint = LixColors.Amber,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (hintOpen) "More hint" else "Hint",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (hintOpen) LixColors.Amber else LixColors.TextPrimary,
+                                    )
+                                }
                             }
                         }
                     }
-                }
-                items(QuickAction.entries) { action ->
-                    Surface(
-                        onClick = { onQuickAction(action) },
-                        color = LixColors.SurfaceElevated,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        ) {
-                            Text(
-                                text = action.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = LixColors.TextPrimary,
-                            )
+                    if (showQuickActions) {
+                        items(QuickAction.entries) { action ->
+                            Surface(
+                                onClick = { onQuickAction(action) },
+                                enabled = !isReconnecting,
+                                color = if (isReconnecting) LixColors.SurfaceElevated.copy(alpha = 0.45f) else LixColors.SurfaceElevated,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                ) {
+                                    Text(
+                                        text = action.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (isReconnecting) LixColors.TextSecondary else LixColors.TextPrimary,
+                                    )
+                                }
+                            }
                         }
                     }
                 }

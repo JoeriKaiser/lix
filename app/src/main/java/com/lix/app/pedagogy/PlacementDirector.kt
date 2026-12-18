@@ -3,6 +3,7 @@ package com.lix.app.pedagogy
 import com.lix.app.domain.model.BridgeLanguage
 import com.lix.app.domain.model.MasteryStage
 import com.lix.app.domain.model.ProficiencyLevel
+import com.lix.app.domain.model.ScriptTier
 import com.lix.app.domain.model.SkillItem
 import com.lix.app.domain.model.TargetLanguage
 
@@ -71,6 +72,7 @@ object PlacementDirector {
             .map { item ->
                 item.copy(
                     masteryStage = MasteryStage.CONSOLIDATING,
+                    scriptTier = ScriptTier.DELAYED_PHONETIC,
                     stabilityDays = 3.0,
                     lastReviewMs = nowMs,
                     dueAtMs = dueAt,

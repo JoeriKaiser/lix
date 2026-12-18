@@ -25,7 +25,9 @@ import com.lix.app.domain.model.TargetLanguage
 import com.lix.app.domain.model.TranscriptEntry
 import com.lix.app.domain.model.WhisperHint
 import com.lix.app.domain.port.AppPreferencesPort
+import com.lix.app.domain.port.ClipPlaybackPort
 import com.lix.app.domain.port.EpisodeCatalogPort
+import com.lix.app.domain.port.ReferenceTtsPort
 import com.lix.app.domain.port.SessionRepository
 import com.lix.app.phonetics.MandarinPhoneticsEngine
 import com.lix.app.session.ReplayFixCoordinator
@@ -36,8 +38,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -79,6 +84,7 @@ data class CallUiState(
     val voiceName: String = "Aoede",
     val recentSessions: List<SessionRecord> = emptyList(),
     val learnerMemory: LearnerMemory? = null,
+    val loadingPhraseId: String? = null,
 )
 
 class CallViewModel(
@@ -88,6 +94,8 @@ class CallViewModel(
     private val repository: SessionRepository,
     private val episodeCatalog: EpisodeCatalogPort,
     val mandarinPhonetics: MandarinPhoneticsEngine,
+    private val referenceTts: ReferenceTtsPort? = null,
+    private val clipPlayer: ClipPlaybackPort? = null,
 ) : ViewModel() {
 
     private val selectedLanguage = MutableStateFlow(TargetLanguage.fromCode(preferences.getLanguageCode()))
@@ -97,8 +105,10 @@ class CallViewModel(
     private val apiKey = MutableStateFlow(preferences.getApiKey())
     private val modelId = MutableStateFlow(preferences.getModelId())
     private val voiceName = MutableStateFlow(preferences.getVoiceName())
+    private val loadingPhraseId = MutableStateFlow<String?>(null)
     private val history = MutableStateFlow<HistorySnapshot?>(null)
     private var historyRefresh: Job? = null
+    private var phrasePlaybackJob: Job? = null
 
     private val settingsFlow = combine(
         selectedLanguage,
@@ -110,12 +120,16 @@ class CallViewModel(
         SettingsSnapshot(lang, bridge, level, key, modelAndVoice.first, modelAndVoice.second)
     }
 
+    private val uiMetricsFlow = controller.metrics
+        .map { AudioMetrics(inputLevel = it.inputLevel, aecActive = it.aecActive) }
+        .distinctUntilChanged()
+
     private val sessionFlow = combine(
         controller.callState,
         controller.transcript,
         controller.isMuted,
         controller.isSpeakerphone,
-        controller.metrics,
+        uiMetricsFlow,
     ) { state, entries, muted, speaker, metrics ->
         SessionSnapshot(state, entries, muted, speaker, metrics)
     }
@@ -124,6 +138,7 @@ class CallViewModel(
         controller.directorHud,
         scriptDisplayMode,
         controller.whisperHint,
+        loadingPhraseId,
         combine(
             controller.debriefSummary,
             replayFixCoordinator.state,
@@ -138,13 +153,14 @@ class CallViewModel(
             )
             hydratedDebrief to p
         },
-    ) { hud, mode, hint, debriefAndPlacement ->
+    ) { hud, mode, hint, loadingPhrase, debriefAndPlacement ->
         DirectorUiSnapshot(
             hud = hud,
             displayMode = mode,
             whisperHint = hint,
             debrief = debriefAndPlacement.first,
             placement = debriefAndPlacement.second,
+            loadingPhraseId = loadingPhrase,
         )
     }
 
@@ -159,12 +175,6 @@ class CallViewModel(
         val skills = data?.skills.orEmpty()
         val episodes = data?.episodes.orEmpty()
         val progress = data?.progress.orEmpty()
-        val now = System.currentTimeMillis()
-        val graduated = skills.count { it.masteryStage == MasteryStage.GRADUATED }
-        val active = skills.count { it.masteryStage != MasteryStage.NEW }
-        val due = skills.count { it.masteryStage != MasteryStage.NEW && it.dueAtMs in 1L..now }
-        val nextUp = selectNextUpEpisode(episodes, progress)
-        val completedEpisodes = episodes.count { (progress[it.id]?.completedCount ?: 0) > 0 }
         CallUiState(
             callState = session.state,
             selectedLanguage = cfg.language,
@@ -183,19 +193,20 @@ class CallViewModel(
             latestScorecard = data?.scorecard,
             episodes = episodes,
             episodeProgress = progress,
-            nextUpEpisode = nextUp,
-            completedEpisodeCount = completedEpisodes,
+            nextUpEpisode = data?.nextUpEpisode,
+            completedEpisodeCount = data?.completedEpisodeCount ?: 0,
             practiceDays = data?.practiceDays.orEmpty(),
             skillItems = skills,
-            graduatedSkillCount = graduated,
-            activeSkillCount = active,
-            dueReviewCount = due,
+            graduatedSkillCount = data?.graduatedSkillCount ?: 0,
+            activeSkillCount = data?.activeSkillCount ?: 0,
+            dueReviewCount = data?.dueReviewCount ?: 0,
             hasApiKey = cfg.apiKey.isNotBlank(),
             apiKey = cfg.apiKey,
             modelId = cfg.modelId,
             voiceName = cfg.voiceName,
             recentSessions = data?.sessions.orEmpty(),
             learnerMemory = data?.memory,
+            loadingPhraseId = dirUi.loadingPhraseId,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -236,10 +247,13 @@ class CallViewModel(
 
     fun selectLanguage(language: TargetLanguage) {
         if (language == selectedLanguage.value) return
+        stopMemoryPhrasePlayback()
         dismissDebrief()
         dismissPlacementResult()
         selectedLanguage.value = language
         preferences.setLanguageCode(language.code)
+        selectedLevel.value = ProficiencyLevel.fromId(preferences.getLevelId())
+        voiceName.value = preferences.getVoiceName()
         refreshHistoryAndMemory()
     }
 
@@ -268,9 +282,7 @@ class CallViewModel(
         if (cleanedModel.isNotEmpty()) {
             preferences.setModelId(cleanedModel)
         }
-        if (cleanedVoice.isNotEmpty()) {
-            preferences.setVoiceName(cleanedVoice)
-        }
+        preferences.setVoiceName(cleanedVoice)
         preferences.setBridgeLanguageCode(newBridgeLanguage.code)
         controller.setSilenceGateEnabled(silenceGateEnabled)
 
@@ -278,11 +290,15 @@ class CallViewModel(
         modelId.value = preferences.getModelId()
         voiceName.value = preferences.getVoiceName()
         selectedBridgeLanguage.value = newBridgeLanguage
+        if (cleanedKey.isNotEmpty() && controller.callState.value is CallState.Error) {
+            controller.dismissError()
+        }
     }
 
     fun startEpisode(episode: EpisodeDefinition) {
         val language = selectedLanguage.value
         if (episode.languageCode != language.code) return
+        stopMemoryPhrasePlayback()
         replayFixCoordinator.stopAndClear()
         controller.startSession(
             language = language,
@@ -305,6 +321,7 @@ class CallViewModel(
     }
 
     fun startFreePractice() {
+        stopMemoryPhrasePlayback()
         replayFixCoordinator.stopAndClear()
         controller.startSession(
             language = selectedLanguage.value,
@@ -314,8 +331,54 @@ class CallViewModel(
     }
 
     fun startPlacementCall() {
+        stopMemoryPhrasePlayback()
         replayFixCoordinator.stopAndClear()
         controller.startPlacementSession(selectedLanguage.value)
+    }
+
+    fun playMemoryPhrase(skill: SkillItem) {
+        val tts = referenceTts ?: return
+        val player = clipPlayer ?: return
+        val callState = controller.callState.value
+        if (callState is CallState.Active || callState is CallState.Connecting) return
+        val key = preferences.getApiKey().trim()
+        if (key.isEmpty()) return
+
+        phrasePlaybackJob?.cancel()
+        player.stop()
+        loadingPhraseId.value = skill.id
+        val language = TargetLanguage.fromCode(skill.languageCode)
+        val sessionCount = history.value?.takeIf { it.language == language }?.sessions?.size ?: 0
+        phrasePlaybackJob = viewModelScope.launch {
+            try {
+                val clip = loadLogged("fetch phrase audio") {
+                    tts.getReferenceClip(
+                        apiKey = key,
+                        language = language,
+                        itemId = skill.id,
+                        phraseText = skill.targetScript,
+                        completedSessionCount = sessionCount,
+                    )
+                }
+                val canStillPlay = isActive &&
+                    controller.callState.value !is CallState.Active &&
+                    controller.callState.value !is CallState.Connecting
+                if (canStillPlay && clip != null && clip.wavBytes.isNotEmpty()) {
+                    player.playWav(clip.wavBytes, speed = 1.0f)
+                }
+            } finally {
+                if (loadingPhraseId.value == skill.id) {
+                    loadingPhraseId.value = null
+                }
+            }
+        }
+    }
+
+    fun stopMemoryPhrasePlayback() {
+        phrasePlaybackJob?.cancel()
+        phrasePlaybackJob = null
+        loadingPhraseId.value = null
+        clipPlayer?.stop()
     }
 
     fun endCall() = controller.endSession()
@@ -336,8 +399,12 @@ class CallViewModel(
     }
     fun dismissPlacementResult() = controller.dismissPlacementResult()
     fun dismissError() = controller.dismissError()
+    fun onAudioPermissionDenied() {
+        controller.reportError("Microphone permission is needed for voice calls. Enable it in Android Settings.")
+    }
 
     override fun onCleared() {
+        stopMemoryPhrasePlayback()
         replayFixCoordinator.stopAndClear()
         super.onCleared()
     }
@@ -347,15 +414,24 @@ class CallViewModel(
         historyRefresh?.cancel()
         historyRefresh = viewModelScope.launch {
             val sinceIso = LocalDate.now().minusDays(27).format(DateTimeFormatter.ISO_LOCAL_DATE)
+            val episodes = episodeCatalog.getEpisodes(lang)
+            val skills = loadLogged("skill items") { repository.getSkillItems(lang) }.orEmpty()
+            val progress = loadLogged("episode progress") { repository.getEpisodeProgress(lang) }.orEmpty()
+            val now = System.currentTimeMillis()
             history.value = HistorySnapshot(
                 language = lang,
-                episodes = episodeCatalog.getEpisodes(lang),
+                episodes = episodes,
                 sessions = loadLogged("recent sessions") { repository.getRecentSessions(lang, limit = 15) }.orEmpty(),
                 memory = loadLogged("learner memory") { repository.getLearnerMemory(lang) },
                 scorecard = loadLogged("latest scorecard") { repository.getLatestScorecard(lang) },
-                skills = loadLogged("skill items") { repository.getSkillItems(lang) }.orEmpty(),
-                progress = loadLogged("episode progress") { repository.getEpisodeProgress(lang) }.orEmpty(),
+                skills = skills,
+                progress = progress,
                 practiceDays = loadLogged("practice days") { repository.getPracticeDays(lang, sinceDateIso = sinceIso) }.orEmpty(),
+                nextUpEpisode = selectNextUpEpisode(episodes, progress),
+                completedEpisodeCount = episodes.count { (progress[it.id]?.completedCount ?: 0) > 0 },
+                graduatedSkillCount = skills.count { it.masteryStage == MasteryStage.GRADUATED },
+                activeSkillCount = skills.count { it.masteryStage != MasteryStage.NEW },
+                dueReviewCount = skills.count { it.masteryStage != MasteryStage.NEW && it.dueAtMs in 1L..now },
             )
         }
     }
@@ -388,6 +464,11 @@ class CallViewModel(
         val skills: List<SkillItem>,
         val progress: Map<String, EpisodeProgressRecord>,
         val practiceDays: List<PracticeDayRecord>,
+        val nextUpEpisode: EpisodeDefinition?,
+        val completedEpisodeCount: Int,
+        val graduatedSkillCount: Int,
+        val activeSkillCount: Int,
+        val dueReviewCount: Int,
     )
 
     private data class SessionSnapshot(
@@ -404,6 +485,7 @@ class CallViewModel(
         val whisperHint: WhisperHint?,
         val debrief: CallDebriefSummary?,
         val placement: PlacementResult?,
+        val loadingPhraseId: String? = null,
     )
 
     companion object {
@@ -427,6 +509,8 @@ class CallViewModel(
                         repository = container.sessionRepository,
                         episodeCatalog = container.episodeCatalog,
                         mandarinPhonetics = container.mandarinPhonetics,
+                        referenceTts = container.referenceTts,
+                        clipPlayer = container.clipPlayer,
                     ) as T
             }
     }

@@ -35,6 +35,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
@@ -43,6 +45,7 @@ import com.lix.app.domain.model.LivePropState
 import com.lix.app.domain.model.ScenePropItem
 import com.lix.app.domain.model.ScenePropType
 import com.lix.app.ui.theme.LixColors
+import com.lix.app.ui.theme.LocalReducedMotion
 
 /**
  * Collapsible live Scene Prop card shown during episode calls.
@@ -55,6 +58,7 @@ fun ScenePropCard(
     bridgeLanguage: BridgeLanguage,
     modifier: Modifier = Modifier,
 ) {
+    val reducedMotion = LocalReducedMotion.current
     var expanded by remember(propState.prop.title) { mutableStateOf(true) }
 
     LaunchedEffect(propState.frictionTriggered) {
@@ -86,6 +90,9 @@ fun ScenePropCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
+                    .semantics {
+                        stateDescription = if (expanded) "Expanded" else "Collapsed"
+                    }
                     .clickable(role = Role.Button) { expanded = !expanded }
                     .padding(horizontal = 14.dp, vertical = 10.dp),
             ) {
@@ -120,8 +127,8 @@ fun ScenePropCard(
 
             AnimatedVisibility(
                 visible = propState.frictionTriggered && propState.frictionBanner.isNotBlank(),
-                enter = LixMotion.panelEnter(),
-                exit = LixMotion.panelExit(),
+                enter = LixMotion.panelEnter(reducedMotion),
+                exit = LixMotion.panelExit(reducedMotion),
             ) {
                 Surface(
                     color = LixColors.AmberContainer,
@@ -150,8 +157,8 @@ fun ScenePropCard(
 
             AnimatedVisibility(
                 visible = expanded,
-                enter = LixMotion.panelEnter(),
-                exit = LixMotion.panelExit(),
+                enter = LixMotion.panelEnter(reducedMotion),
+                exit = LixMotion.panelExit(reducedMotion),
             ) {
                 Column(
                     modifier = Modifier
@@ -166,7 +173,7 @@ fun ScenePropCard(
                             item = item,
                             bridgeLanguage = bridgeLanguage,
                             isAlert = propState.frictionTriggered &&
-                                (!item.available || item.badge.contains("!") || item.badge.contains("ONLY")),
+                                (item.id == propState.mutatedItemId || !item.available),
                         )
                     }
                 }
@@ -186,7 +193,15 @@ private fun PropItemRow(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.weight(1f)) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .semantics(mergeDescendants = true) {
+                    if (!item.available) {
+                        stateDescription = "Unavailable"
+                    }
+                },
+        ) {
             Text(
                 text = item.glossFor(bridgeLanguage),
                 style = MaterialTheme.typography.bodyMedium,
@@ -194,9 +209,16 @@ private fun PropItemRow(
                 color = if (item.available) LixColors.TextPrimary else LixColors.TextSecondary,
                 textDecoration = if (item.available) TextDecoration.None else TextDecoration.LineThrough,
             )
-            if (item.phonetic.isNotBlank()) {
+            val secondaryLine = when {
+                item.phonetic.isNotBlank() && !item.phonetic.equals(item.script, ignoreCase = true) ->
+                    "${item.phonetic} · ${item.script}"
+                item.script.isNotBlank() && !item.script.equals(item.glossFor(bridgeLanguage), ignoreCase = true) ->
+                    item.script
+                else -> ""
+            }
+            if (secondaryLine.isNotBlank()) {
                 Text(
-                    text = "${item.phonetic} · ${item.script}",
+                    text = secondaryLine,
                     style = MaterialTheme.typography.labelMedium,
                     color = LixColors.TextSecondary,
                 )

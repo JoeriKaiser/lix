@@ -12,8 +12,8 @@
       "title": "Bar Sol",
       "subtitle": "Desayunos - Madrid",
       "items": [
-        { "id": "coffee", "script": "un café", "phonetic": "un café", "glossEn": "Espresso / Coffee", "glossFr": "Cafe", "detail": "€2.20", "badge": "FRESH", "available": true },
-        { "id": "toast", "script": "tostada", "phonetic": "tostada", "glossEn": "Tomato toast", "glossFr": "Tartine tomate", "detail": "€3.00", "badge": "WARM", "available": true }
+        { "id": "coffee", "script": "un café", "phonetic": "", "glossEn": "Espresso / Coffee", "glossFr": "Café", "detail": "€2.20", "badge": "FRESH", "available": true },
+        { "id": "toast", "script": "tostada", "phonetic": "", "glossEn": "Tomato toast", "glossFr": "Tartine tomate", "detail": "€3.00", "badge": "WARM", "available": true }
       ]
     },
     "frictionEvent": {
@@ -36,8 +36,8 @@
       "title": "Terraza Mateo",
       "subtitle": "Mesa 6",
       "items": [
-        { "id": "tapas", "script": "la cuenta", "phonetic": "la cuenta", "glossEn": "Tapas & drinks", "glossFr": "Tapas et boissons", "detail": "€18.50", "badge": "2 ITEMS", "available": true },
-        { "id": "card", "script": "con tarjeta", "phonetic": "con tarjeta", "glossEn": "Card payment", "glossFr": "Paiement carte", "detail": "Contactless", "badge": "READY", "available": true }
+        { "id": "tapas", "script": "la cuenta", "phonetic": "", "glossEn": "Tapas & drinks", "glossFr": "Tapas et boissons", "detail": "€18.50", "badge": "2 ITEMS", "available": true },
+        { "id": "card", "script": "con tarjeta", "phonetic": "", "glossEn": "Card payment", "glossFr": "Paiement carte", "detail": "Contactless", "badge": "READY", "available": true }
       ]
     },
     "frictionEvent": {

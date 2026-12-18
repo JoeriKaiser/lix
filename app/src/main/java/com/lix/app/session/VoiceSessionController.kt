@@ -163,6 +163,7 @@ class VoiceSessionController(
     private var tutorInProgress = false
     private var tutorCompletionPending = false
     private var tutorInterrupted = false
+    private var interruptedTutorTranscript = ""
     private var tutorOutputWasInaudible = false
     private var tutorTranscriptEntryId: Long? = null
     private var lastTutorDelta: String? = null
@@ -337,6 +338,7 @@ class VoiceSessionController(
         tutorInProgress = false
         tutorCompletionPending = false
         tutorInterrupted = false
+        interruptedTutorTranscript = ""
         tutorOutputWasInaudible = false
         tutorTranscriptEntryId = null
         lastTutorDelta = null
@@ -409,7 +411,7 @@ class VoiceSessionController(
         transportReady.set(false)
         val finishedPlan = activePlan
         val wasPlacement = isPlacementMode
-        if (learnerTurn?.vadEnded == true) {
+        if (learnerTurn?.entryId != null) {
             evaluatePendingUserTurn(finishedTiming, allowAudit = false)
         }
         finishedTiming.closeIntervals(hasUnfinalizedText = learnerTurn?.entryId != null)
@@ -467,12 +469,20 @@ class VoiceSessionController(
                         bridgeLanguage = bridge,
                         entries = entriesToPersist,
                     )
-                } ?: PlacementResult(
-                    language = lang,
-                    recommendedLevel = ProficiencyLevel.BEGINNER,
-                    promotedSkillCount = 0,
-                    summary = "Placed at Beginner based on your placement call.",
-                )
+                }
+                if (eval == null) {
+                    synchronized(controlLock) {
+                        if (sessionTokenGen.get() == endedGeneration &&
+                            preferences.getLanguageCode() == lang.code &&
+                            _callState.value is CallState.Idle
+                        ) {
+                            _callState.value = CallState.Error(
+                                "Could not evaluate your placement check. Your level was not changed.",
+                            )
+                        }
+                    }
+                    return@launch
+                }
                 val allSkills = runLogged("load skills for placement") { repository.getSkillItems(lang) }.orEmpty()
                 val promoted = PlacementDirector.promoteSkillsForLevel(allSkills, eval.recommendedLevel, endedAt)
                 if (promoted.isNotEmpty()) {
@@ -546,6 +556,7 @@ class VoiceSessionController(
                         crossSessionColdWins = frozenReport.crossSessionColdWins,
                         completedSessionCount = finishedPlan.completedSessionCount,
                         replayFixItems = capturedReplayItems,
+                        notesPending = apiKey.isNotBlank(),
                         episodeCompleted = episodeId?.let { frozenReport.episodeCompleted },
                     )
                 }
@@ -564,18 +575,22 @@ class VoiceSessionController(
                     )
                 }
 
+                val notes = analysis?.annotatedNotes?.trim().orEmpty()
                 if (analysis != null) {
                     runLogged("save learner memory") { repository.saveLearnerMemory(analysis.updatedMemory) }
-                    if (analysis.annotatedNotes.isNotBlank()) {
+                    if (notes.isNotBlank()) {
                         runLogged("update session annotated summary") {
-                            repository.updateSessionAnnotatedSummary(savedSessionId, analysis.annotatedNotes)
+                            repository.updateSessionAnnotatedSummary(savedSessionId, notes)
                         }
-                        synchronized(controlLock) {
-                            val currentDebrief = _debriefSummary.value
-                            if (currentDebrief?.sessionId == savedSessionId) {
-                                _debriefSummary.value = currentDebrief.copy(annotatedNotes = analysis.annotatedNotes)
-                            }
-                        }
+                    }
+                }
+                synchronized(controlLock) {
+                    val currentDebrief = _debriefSummary.value
+                    if (currentDebrief?.sessionId == savedSessionId) {
+                        _debriefSummary.value = currentDebrief.copy(
+                            annotatedNotes = notes.ifBlank { currentDebrief.annotatedNotes },
+                            notesPending = false,
+                        )
                     }
                 }
             }
@@ -676,6 +691,12 @@ class VoiceSessionController(
         _placementResult.value = null
     }
 
+    fun reportError(message: String): Unit = synchronized(controlLock) {
+        if (_callState.value !is CallState.Connecting && _callState.value !is CallState.Active) {
+            _callState.value = CallState.Error(message)
+        }
+    }
+
     fun dismissError(): Unit = synchronized(controlLock) {
         if (_callState.value is CallState.Error) {
             _callState.value = CallState.Idle
@@ -719,7 +740,10 @@ class VoiceSessionController(
                 emit = emitCapturedFrame,
                 onStreamEnded = endCapturedStream,
             )
-            _framesGated.value = silenceGate.gatedFrameCount
+            val gatedCount = silenceGate.gatedFrameCount
+            if (gatedCount == 1L || gatedCount % 15L == 0L) {
+                _framesGated.value = gatedCount
+            }
         } else {
             if (userSpeakingFlag.get()) {
                 turnAudioBuffer.append(buffer, length)
@@ -826,6 +850,7 @@ class VoiceSessionController(
                 invalidateLearnerContext(partialText)
                 learnerTurn?.overlapsPriorTutor = false
                 tutorInterrupted = true
+                interruptedTutorTranscript = partialText
                 tutorInProgress = false
                 tutorTranscriptEntryId = null
                 lastTutorDelta = null
@@ -841,6 +866,7 @@ class VoiceSessionController(
                 if (!tutorCompletionPending && !hasUnfinalizedAnswer) return
                 val tutorTranscript = transcriptText(tutorTranscriptEntryId)
                 val interrupted = tutorInterrupted
+                val interruptedPartial = interruptedTutorTranscript
                 val heardTutor = !interrupted && !tutorOutputWasInaudible
                 if (!interrupted && hasUnfinalizedAnswer && learnerTurn?.overlapsPriorTutor == false) {
                     evaluatePendingUserTurn(call)
@@ -849,6 +875,7 @@ class VoiceSessionController(
                 tutorCompletionPending = false
                 tutorInProgress = false
                 tutorInterrupted = false
+                interruptedTutorTranscript = ""
                 tutorOutputWasInaudible = false
                 tutorTranscriptEntryId = null
                 lastTutorDelta = null
@@ -866,6 +893,7 @@ class VoiceSessionController(
                         nowMs = call.nowMs(),
                         canSteer = heardTutor && !userSpeakingFlag.get() && learnerTurn == null &&
                             !mutedFlag.get() && !focusPausedFlag.get(),
+                        interruptedTranscript = if (interrupted) interruptedPartial else "",
                     )
                     _directorHud.value = steering.hud
                     if (steering.hud.activeTargetPhrase != prevPhrase) _whisperHint.value = null
@@ -923,6 +951,7 @@ class VoiceSessionController(
             tutorCompletionPending = true
             if (tutorInterrupted) tutorOutputWasInaudible = false
             tutorInterrupted = false
+            interruptedTutorTranscript = ""
             nextTutorContext = TutorContext()
             if (learnerTurn?.entryId == null && !userSpeakingFlag.get()) discardLearnerTurn()
         }
@@ -1043,6 +1072,7 @@ class VoiceSessionController(
         tutorInProgress = false
         tutorCompletionPending = false
         tutorInterrupted = false
+        interruptedTutorTranscript = ""
         tutorOutputWasInaudible = false
         tutorTranscriptEntryId = null
         lastTutorDelta = null
@@ -1091,6 +1121,10 @@ class VoiceSessionController(
         eventJob = null
         reconnectJob?.cancel()
         reconnectJob = null
+        _whisperHint.value = null
+        turnAudioBuffer.clear()
+        turnRecordingRingBuffer.clear()
+        learnerTurn = null
         _callState.value = CallState.Error(message)
         teardownJob = scope.launch(audioLifecycleDispatcher) {
             teardownHardwareSync()

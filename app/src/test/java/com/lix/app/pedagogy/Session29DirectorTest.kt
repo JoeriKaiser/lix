@@ -440,4 +440,69 @@ class Session29DirectorTest {
             assertFalse(call.events.any { it.startsWith("[coverage]") })
         }
     }
+
+    @Test
+    fun `Stage 0 guardrail re-engages after two exchanges of persistent drift`() {
+        val cafe = episode("zh_ep01_cafe_order")
+        val call = DirectorCall(mandarin.filter { it.id in cafe.targetItemIds }.map { it.reviewed() }, cafe)
+        assertNotNull(call.tutor(2_000, "要冷的还是热的？").silentDirective)
+        assertEquals(1, call.notes("stage0_guardrail").size)
+
+        call.user(6_000, "热的")
+        assertNull(call.tutor(9_000, "要一杯咖啡吗？").silentDirective)
+        assertEquals(1, call.notes("stage0_guardrail").size)
+
+        call.user(12_000, "好")
+        assertNotNull(call.tutor(15_000, "来，你的热咖啡。想加牛奶吗？").silentDirective)
+        assertEquals(2, call.notes("stage0_guardrail").size)
+    }
+
+    @Test
+    fun `interrupted tutor turn still confirms an already-spoken introduction`() {
+        val cafe = episode("zh_ep01_cafe_order")
+        val call = DirectorCall(mandarin.filter { it.id in cafe.targetItemIds }, cafe)
+        val outcome = call.director.onTutorTurnComplete(
+            tutorTranscript = "",
+            nowMs = START_MS + 4_000,
+            canSteer = false,
+            interruptedTranscript = "To say \"I want,\" use 我要. Hear that rhythm: 我要.",
+        )
+        assertEquals(1, outcome.hud.introTurns)
+        assertEquals(InCallItemStage.T0_MOTOR_ECHO, outcome.hud.activeTargetStage)
+        val echo = call.user(6_000, "我要")
+        assertEquals(InCallItemStage.R1_DELAYED, echo.hud.activeTargetStage)
+    }
+
+    @Test
+    fun `Whisper Hint step 1 reveals only the first syllable for spaceless words and skips inverted Spanish punctuation`() {
+        val cafeCall = DirectorCall(listOf(skill("咖啡").reviewed()))
+        val mandarinStep1 = requireNotNull(cafeCall.director.previewWhisperHint(0))
+        assertEquals("kā ...", mandarinStep1.cuePhonetic)
+        assertEquals("咖", mandarinStep1.cueHanzi)
+
+        val spanishSkill = StarterCurriculum.seedItems().single { it.id == "es-ES:cuanto_es" }
+        val spanishCall = DirectorCall(listOf(spanishSkill.reviewed()), language = TargetLanguage.SPANISH)
+        val spanishStep1 = requireNotNull(spanishCall.director.previewWhisperHint(0))
+        assertEquals("Cuánto ...", spanishStep1.cuePhonetic)
+        assertEquals("C", spanishStep1.cueHanzi)
+    }
+
+    @Test
+    fun `later assisted echo does not erase a NEW item R1 cold win`() {
+        val noodles = episode("zh_ep05_noodle_shop")
+        val call = DirectorCall(listOf(skill("面条")), noodles)
+        call.tutor(5_000, "面条 means noodles.")
+        call.user(8_000, "面条")
+        call.tutor(10_000, "Here is the menu.")
+        call.user(15_000, "好")
+        call.tutor(26_000, "How do you say noodles?")
+        val r1 = call.user(28_000, "面条", onset = 1_200)
+        assertEquals(1, r1.hud.coldRecallsPassed)
+
+        // Tutor later supplies 面条 again and learner echoes it; R1 cold win must stand.
+        call.tutor(96_000, "Here is your 面条.")
+        call.user(98_000, "面条", onset = 800)
+        val report = call.finish(105_000)
+        assertEquals(1, report.coldRecallsPassed)
+    }
 }

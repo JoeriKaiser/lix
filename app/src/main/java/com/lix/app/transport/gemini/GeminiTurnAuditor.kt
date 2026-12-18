@@ -44,7 +44,7 @@ class GeminiTurnAuditor(
         runBlindAudioAudit(apiKey, language, bridgeLanguage, turnAudioPcm16k)
     }
 
-    private fun runBlindAudioAudit(
+    private suspend fun runBlindAudioAudit(
         apiKey: String,
         language: TargetLanguage,
         bridgeLanguage: BridgeLanguage,

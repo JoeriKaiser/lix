@@ -1,16 +1,22 @@
 package com.lix.app.ui
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -30,7 +36,7 @@ import com.lix.app.domain.model.ProficiencyLevel
 import com.lix.app.domain.model.TargetLanguage
 import com.lix.app.ui.theme.LixColors
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun LanguageAndLevelSheet(
     selectedLanguage: TargetLanguage,
@@ -47,6 +53,8 @@ fun LanguageAndLevelSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -58,7 +66,10 @@ fun LanguageAndLevelSheet(
                     color = LixColors.TextPrimary,
                     modifier = Modifier.semantics { heading() },
                 )
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.selectableGroup(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     TargetLanguage.entries.forEach { language ->
                         val selected = language == selectedLanguage
                         Surface(
@@ -71,7 +82,11 @@ fun LanguageAndLevelSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 52.dp)
-                                .clickable(role = Role.RadioButton) { onSelectLanguage(language) },
+                                .selectable(
+                                    selected = selected,
+                                    role = Role.RadioButton,
+                                    onClick = { onSelectLanguage(language) },
+                                ),
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -86,7 +101,7 @@ fun LanguageAndLevelSheet(
                                 if (selected) {
                                     Icon(
                                         imageVector = Icons.Rounded.CheckCircle,
-                                        contentDescription = "Selected",
+                                        contentDescription = null,
                                         tint = LixColors.Jade,
                                         modifier = Modifier.size(20.dp),
                                     )
@@ -104,9 +119,12 @@ fun LanguageAndLevelSheet(
                     color = LixColors.TextPrimary,
                     modifier = Modifier.semantics { heading() },
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .selectableGroup(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     ProficiencyLevel.entries.forEach { level ->
                         val selected = level == selectedLevel
@@ -118,11 +136,17 @@ fun LanguageAndLevelSheet(
                                 if (selected) LixColors.Jade.copy(alpha = 0.55f) else LixColors.Border,
                             ),
                             modifier = Modifier
-                                .weight(1f)
                                 .heightIn(min = 48.dp)
-                                .clickable(role = Role.RadioButton) { onSelectLevel(level) },
+                                .selectable(
+                                    selected = selected,
+                                    role = Role.RadioButton,
+                                    onClick = { onSelectLevel(level) },
+                                ),
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            ) {
                                 Text(
                                     text = level.label,
                                     style = MaterialTheme.typography.labelMedium,

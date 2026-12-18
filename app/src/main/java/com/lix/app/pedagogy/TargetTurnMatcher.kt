@@ -111,18 +111,57 @@ class TargetTurnMatcher(
 
             val script = words(target.targetScript)
             forEachSequence(script, accept)
+            if (language == TargetLanguage.JAPANESE) {
+                for (variant in JAPANESE_SCRIPT_VARIANTS[target.targetScript].orEmpty()) {
+                    forEachSequence(words(variant), accept)
+                }
+            }
             if (target.phonetic.length >= 3 && !target.targetScript.equals(target.phonetic, ignoreCase = true)) {
                 val reading = words(target.phonetic)
                 if (language == TargetLanguage.JAPANESE && reading.all { LATIN_WORD.matches(it) }) {
-                    forEachRomajiMatch(reading.joinToString(""), accept)
+                    val joined = reading.joinToString("")
+                    forEachRomajiMatch(joined, accept)
+                    for (variant in romajiVariants(target.phonetic)) {
+                        if (variant != joined) {
+                            forEachRomajiMatch(variant, accept)
+                        }
+                    }
                 } else {
                     forEachSequence(reading, accept)
                 }
             }
         }
 
-        private fun words(text: String): List<String> =
-            WORD.findAll(Normalizer.normalize(text.lowercase(), Normalizer.Form.NFC)).map { it.value }.toList()
+        private fun words(text: String): List<String> {
+            val normalized = if (language == TargetLanguage.SPANISH) {
+                Normalizer.normalize(text.lowercase(), Normalizer.Form.NFD).replace(COMBINING_MARK, "")
+            } else {
+                Normalizer.normalize(text.lowercase(), Normalizer.Form.NFC)
+            }
+            return WORD.findAll(normalized).map { it.value }.toList()
+        }
+
+        private fun romajiVariants(raw: String): Set<String> {
+            val lower = Normalizer.normalize(raw.lowercase(), Normalizer.Form.NFC)
+            val ascii = Normalizer.normalize(lower, Normalizer.Form.NFD)
+                .replace(COMBINING_MARK, "")
+                .replace(Regex("\\s+"), "")
+            val doubled = lower
+                .replace("ō", "ou")
+                .replace("ū", "uu")
+                .replace("ā", "aa")
+                .replace("ī", "ii")
+                .replace("ē", "ee")
+                .replace(Regex("\\s+"), "")
+            val oo = lower
+                .replace("ō", "oo")
+                .replace("ū", "uu")
+                .replace("ā", "aa")
+                .replace("ī", "ii")
+                .replace("ē", "ee")
+                .replace(Regex("\\s+"), "")
+            return setOf(ascii, doubled, oo).filter { it.length >= 3 }.toSet()
+        }
 
         private inline fun forEachSequence(expected: List<String>, accept: (Int, Int, Int) -> Unit) {
             if (expected.isEmpty()) return
@@ -214,10 +253,15 @@ class TargetTurnMatcher(
         val turn = Turn(transcript, language)
         for (item in practicedItems) {
             if (item.languageCode != language.code) continue
-            val gloss = bridgeWords(item.glossFor(bridge).trim(), bridge)
-            val slipped = lower.hasKeyword(gloss) ||
-                (gloss == "thank you" && lower.hasKeyword("thanks")) ||
-                (gloss == "sorry" && lower.hasKeyword("excuse me"))
+            val glossAlternatives = item.glossFor(bridge)
+                .split("/")
+                .map { bridgeWords(it.trim(), bridge) }
+                .filter { it.isNotEmpty() }
+            val slipped = glossAlternatives.any { gloss ->
+                lower.hasKeyword(gloss) ||
+                    (gloss == "thank you" && lower.hasKeyword("thanks")) ||
+                    (gloss == "sorry" && lower.hasKeyword("excuse me"))
+            }
             if (slipped && !turn.matches(item)) return item
         }
         return null
@@ -248,6 +292,15 @@ class TargetTurnMatcher(
         this != null && (isDigit() || Character.UnicodeScript.of(code) == Character.UnicodeScript.LATIN)
 
     companion object {
+        private val JAPANESE_SCRIPT_VARIANTS = mapOf(
+            "あつい" to listOf("熱い", "暑い"),
+            "つめたい" to listOf("冷たい"),
+            "ふくろ" to listOf("袋"),
+            "ください" to listOf("下さい"),
+            "いくらですか" to listOf("幾らですか"),
+            "コーヒー" to listOf("珈琲"),
+            "ありがとう" to listOf("有難う"),
+        )
         private val LATIN_WORD = Regex("""[\p{IsLatin}\p{M}]+""")
         private val WORD = Regex("""[\p{IsLatin}\p{M}]+|[\p{L}\p{N}]""")
         private val COMBINING_MARK = Regex("""\p{M}+""")

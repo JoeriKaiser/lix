@@ -2,16 +2,21 @@
 # Lix - Development & Verification Targets
 # ==============================================================================
 
-.PHONY: help dev dev-install test lint check audit-call clean
+.PHONY: help dev dev-install dev-run test lint check android-test audit-call audit-list logcat logcat-clear clean
 
 help:
 	@echo "Lix targets:"
 	@echo "  make dev          - Build debug APK (com.lix.app)"
 	@echo "  make dev-install  - Build and install debug APK on connected device"
+	@echo "  make dev-run      - Build, install, and launch Lix on connected device"
 	@echo "  make test         - Run JVM unit tests"
 	@echo "  make lint         - Run Android Lint on debug variant"
 	@echo "  make check        - Build debug APK, run unit tests, and run lint"
+	@echo "  make android-test - Run instrumentation tests without uninstalling app data"
 	@echo "  make audit-call   - Pull last call scorecard and logcat telemetry via adb"
+	@echo "  make audit-list   - List the 10 most recent saved calls via adb"
+	@echo "  make logcat       - Stream live Lix call and director telemetry"
+	@echo "  make logcat-clear - Clear device logcat buffer before a test call"
 	@echo "  make clean        - Clean Gradle build outputs"
 
 dev:
@@ -19,6 +24,9 @@ dev:
 
 dev-install:
 	./gradlew installDebug
+
+dev-run: dev-install
+	adb shell am start -n com.lix.app/.MainActivity
 
 test:
 	./gradlew testDebugUnitTest
@@ -29,8 +37,23 @@ lint:
 check:
 	./gradlew assembleDebug testDebugUnitTest lintDebug
 
+android-test:
+	./gradlew assembleDebug assembleDebugAndroidTest
+	adb install -r app/build/outputs/apk/debug/app-debug.apk
+	adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+	adb shell am instrument -w com.lix.app.test/androidx.test.runner.AndroidJUnitRunner
+
 audit-call:
 	python3 ./scripts/audit_last_call.py
+
+audit-list:
+	python3 ./scripts/audit_last_call.py --list
+
+logcat:
+	adb logcat -v threadtime -s LixCall LixDirector ReplayFix GeminiLiveTransport GeminiTurnAuditor
+
+logcat-clear:
+	adb logcat -c
 
 clean:
 	./gradlew clean

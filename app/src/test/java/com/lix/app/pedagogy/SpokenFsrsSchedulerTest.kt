@@ -115,4 +115,19 @@ class SpokenFsrsSchedulerTest {
             assertEquals(practice, SpokenFsrsScheduler.scheduleReview(firstWin, FsrsGrade.EASY, attemptMs, onsetMs))
         }
     }
+
+    @Test
+    fun `AGAIN review does not overwrite medianOnsetMs`() {
+        val learning = SpokenFsrsScheduler.scheduleReview(newItem, FsrsGrade.GOOD, t0, onsetMs = 1_600)
+        assertEquals(1_600, learning.medianOnsetMs)
+        val lapsed = SpokenFsrsScheduler.scheduleReview(
+            item = learning,
+            grade = FsrsGrade.AGAIN,
+            nowMs = t0 + 24 * hourMs,
+            onsetMs = 400,
+            l1SlipOccurred = true,
+        )
+        assertEquals(1_600, lapsed.medianOnsetMs)
+        assertEquals(1, lapsed.l1SlipCount)
+    }
 }

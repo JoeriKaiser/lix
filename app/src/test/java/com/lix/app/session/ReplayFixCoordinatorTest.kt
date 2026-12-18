@@ -412,6 +412,30 @@ class ReplayFixCoordinatorTest {
     }
 
     @Test
+    fun `hydrates multiple native reference clips concurrently`() = runTest {
+        val fixture = fixture(
+            reference = { id ->
+                delay(1_000L)
+                nativeClip(if (id == "item_a") 1 else 2, voice = "Aoede")
+            },
+        )
+        val base = sampleDebrief(52L, pcm(1))
+        val debrief = base.copy(
+            replayFixItems = listOf(
+                base.replayFixItems.single().copy(itemId = "item_a"),
+                base.replayFixItems.single().copy(itemId = "item_b"),
+            ),
+        )
+
+        fixture.coordinator.prepareForDebrief(debrief, apiKey = "test-key")
+        advanceTimeBy(1_200L)
+        runCurrent()
+
+        val items = fixture.coordinator.state.value.items
+        assertTrue(items.all { !it.isLoadingNative && it.nativeWavBytes != null })
+    }
+
+    @Test
     fun `GeminiReferenceTtsClient encodes TTS request, decodes WAV and PCM responses, rotates HVPT, and self-heals corrupt cache`() = runTest {
         for (sessionCount in 0..4) {
             assertEquals(

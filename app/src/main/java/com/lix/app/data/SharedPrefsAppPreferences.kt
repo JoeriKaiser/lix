@@ -9,8 +9,42 @@ import com.lix.app.domain.model.TargetLanguage
 import com.lix.app.domain.port.AppPreferencesPort
 import com.lix.app.transport.gemini.GeminiLiveConfig
 
-class SharedPrefsAppPreferences(context: Context) : AppPreferencesPort {
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+class SharedPrefsAppPreferences(
+    context: Context,
+    prefsName: String = PREFS_NAME,
+) : AppPreferencesPort {
+    private val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+
+    init {
+        migrateLegacyPerLanguageKeys()
+    }
+
+    private fun migrateLegacyPerLanguageKeys() {
+        val activeLang = getLanguageCode()
+        val levelMigrated = prefs.getBoolean(KEY_LEVEL_MIGRATED, false)
+        val voiceMigrated = prefs.getBoolean(KEY_VOICE_MIGRATED, false)
+        if (levelMigrated && voiceMigrated) return
+
+        prefs.edit {
+            if (!levelMigrated) {
+                val legacyLevel = prefs.getString(KEY_LEVEL_ID, null)?.trim().orEmpty()
+                val scopedLevelKey = levelKeyFor(activeLang)
+                if (legacyLevel.isNotEmpty() && !prefs.contains(scopedLevelKey)) {
+                    putString(scopedLevelKey, legacyLevel)
+                }
+                putBoolean(KEY_LEVEL_MIGRATED, true)
+            }
+            if (!voiceMigrated) {
+                val legacyVoice = prefs.getString(KEY_VOICE_NAME, null)?.trim().orEmpty()
+                val scopedVoiceKey = voiceKeyFor(activeLang)
+                val defaultVoice = TargetLanguage.fromCode(activeLang).defaultVoiceName
+                if (legacyVoice.isNotEmpty() && legacyVoice != defaultVoice && !prefs.contains(scopedVoiceKey)) {
+                    putString(scopedVoiceKey, legacyVoice)
+                }
+                putBoolean(KEY_VOICE_MIGRATED, true)
+            }
+        }
+    }
 
     override fun getApiKey(): String {
         val saved = prefs.getString(KEY_API_KEY, null)?.trim().orEmpty()
@@ -30,13 +64,25 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferencesPort {
         prefs.edit { putString(KEY_MODEL_ID, modelId.trim()) }
     }
 
-    override fun getVoiceName(): String =
-        prefs.getString(KEY_VOICE_NAME, null)?.trim().orEmpty().ifEmpty {
-            TargetLanguage.fromCode(getLanguageCode()).defaultVoiceName
+    override fun getVoiceName(): String {
+        val langCode = getLanguageCode()
+        return prefs.getString(voiceKeyFor(langCode), null)?.trim().orEmpty().ifEmpty {
+            TargetLanguage.fromCode(langCode).defaultVoiceName
         }
+    }
 
     override fun setVoiceName(voiceName: String) {
-        prefs.edit { putString(KEY_VOICE_NAME, voiceName.trim()) }
+        val langCode = getLanguageCode()
+        val cleaned = voiceName.trim()
+        val defaultVoice = TargetLanguage.fromCode(langCode).defaultVoiceName
+        prefs.edit {
+            if (cleaned.isEmpty() || cleaned == defaultVoice) {
+                remove(voiceKeyFor(langCode))
+            } else {
+                putString(voiceKeyFor(langCode), cleaned)
+            }
+            putBoolean(KEY_VOICE_MIGRATED, true)
+        }
     }
 
     override fun getLanguageCode(): String =
@@ -54,10 +100,13 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferencesPort {
     }
 
     override fun getLevelId(): String =
-        prefs.getString(KEY_LEVEL_ID, ProficiencyLevel.ZERO.id) ?: ProficiencyLevel.ZERO.id
+        prefs.getString(levelKeyFor(getLanguageCode()), ProficiencyLevel.ZERO.id) ?: ProficiencyLevel.ZERO.id
 
     override fun setLevelId(levelId: String) {
-        prefs.edit { putString(KEY_LEVEL_ID, levelId) }
+        prefs.edit {
+            putString(levelKeyFor(getLanguageCode()), levelId)
+            putBoolean(KEY_LEVEL_MIGRATED, true)
+        }
     }
 
     override fun isSpeakerphoneEnabled(): Boolean =
@@ -82,7 +131,12 @@ class SharedPrefsAppPreferences(context: Context) : AppPreferencesPort {
         private const val KEY_LANGUAGE_CODE = "target_language"
         private const val KEY_BRIDGE_LANGUAGE_CODE = "bridge_language"
         private const val KEY_LEVEL_ID = "proficiency_level"
+        private const val KEY_LEVEL_MIGRATED = "proficiency_level_per_language_v1"
+        private const val KEY_VOICE_MIGRATED = "gemini_voice_name_per_language_v1"
         private const val KEY_SPEAKERPHONE = "speakerphone_enabled"
         private const val KEY_SILENCE_GATE = "silence_gate_enabled"
+
+        private fun levelKeyFor(languageCode: String): String = "${KEY_LEVEL_ID}_$languageCode"
+        private fun voiceKeyFor(languageCode: String): String = "${KEY_VOICE_NAME}_$languageCode"
     }
 }

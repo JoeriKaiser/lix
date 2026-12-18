@@ -123,7 +123,7 @@ object SpokenFsrsScheduler {
         val dueAtMs = nowMs + (intervalDays * MS_PER_DAY).toLong()
 
         val nextMedianOnset = when {
-            onsetMs <= 0 -> item.medianOnsetMs
+            reviewGrade == FsrsGrade.AGAIN || onsetMs <= 0 -> item.medianOnsetMs
             item.medianOnsetMs <= 0 -> onsetMs
             else -> ((item.medianOnsetMs * 0.65) + (onsetMs * 0.35)).toInt()
         }

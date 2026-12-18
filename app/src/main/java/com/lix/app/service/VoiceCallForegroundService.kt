@@ -29,6 +29,7 @@ class VoiceCallForegroundService : Service() {
         when (intent?.action) {
             ACTION_END_CALL -> {
                 (application as? LixApplication)?.container?.sessionController?.endSession()
+                stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -39,8 +40,8 @@ class VoiceCallForegroundService : Service() {
                 return START_NOT_STICKY
             }
 
-            else -> {
-                val languageLabel = intent?.getStringExtra(EXTRA_LANGUAGE_LABEL) ?: "Voice"
+            ACTION_START -> {
+                val languageLabel = intent.getStringExtra(EXTRA_LANGUAGE_LABEL) ?: "Voice"
                 ensureNotificationChannel()
                 val notification = buildNotification(languageLabel)
                 try {
@@ -54,9 +55,19 @@ class VoiceCallForegroundService : Service() {
                     Log.w(TAG, "Unable to promote call service to foreground: ${e.message}")
                     stopSelf()
                 }
-                return START_STICKY
+                return START_NOT_STICKY
+            }
+
+            else -> {
+                stopSelf()
+                return START_NOT_STICKY
             }
         }
+    }
+
+    override fun onDestroy() {
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        super.onDestroy()
     }
 
     private fun ensureNotificationChannel() {
@@ -129,15 +140,7 @@ class VoiceCallForegroundService : Service() {
             }
 
             override fun stop() {
-                val intent = Intent(appContext, VoiceCallForegroundService::class.java).apply {
-                    action = ACTION_STOP
-                }
-                try {
-                    appContext.startService(intent)
-                } catch (_: Exception) {
-                    // Service may already be stopped when app is backgrounded.
-                    appContext.stopService(Intent(appContext, VoiceCallForegroundService::class.java))
-                }
+                appContext.stopService(Intent(appContext, VoiceCallForegroundService::class.java))
             }
         }
     }

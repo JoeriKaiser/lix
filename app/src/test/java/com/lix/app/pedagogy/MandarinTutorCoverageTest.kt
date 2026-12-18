@@ -69,5 +69,13 @@ class MandarinTutorCoverageTest {
             assertFalse(text, explained.needsRepair)
             assertTrue(text, coverage.evaluate(text, emptyList(), english).needsRepair)
         }
+
+        val session34Gloss = coverage.evaluate("To say \"I want,\" use 下雨.", emptyList(), english)
+        assertTrue(session34Gloss.gloss)
+        assertFalse(session34Gloss.needsRepair)
+
+        val frenchUseGloss = coverage.evaluate("Pour dire 'il pleut', utilisez 下雨.", emptyList(), french)
+        assertTrue(frenchUseGloss.gloss)
+        assertFalse(frenchUseGloss.needsRepair)
     }
 }

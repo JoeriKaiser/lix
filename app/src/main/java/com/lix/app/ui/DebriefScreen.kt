@@ -16,7 +16,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Replay
@@ -83,7 +85,7 @@ fun DebriefScreen(
                                 "Practice saved. Episode not completed in this call."
                             },
                             style = MaterialTheme.typography.titleSmall,
-                            color = LixColors.Jade,
+                            color = if (completed) LixColors.Jade else LixColors.TextSecondary,
                         )
                     }
                 }
@@ -142,8 +144,13 @@ fun DebriefScreen(
                         style = MaterialTheme.typography.labelMedium,
                         color = LixColors.Jade,
                     )
+                    val notesText = when {
+                        debrief.annotatedNotes.isNotBlank() -> debrief.annotatedNotes
+                        debrief.notesPending -> "Summarizing what you practiced..."
+                        else -> "Session notes are unavailable for this call."
+                    }
                     Text(
-                        text = debrief.annotatedNotes.ifBlank { "Summarizing what you practiced..." },
+                        text = notesText,
                         style = MaterialTheme.typography.bodyMedium,
                         color = if (debrief.annotatedNotes.isNotBlank()) LixColors.TextPrimary else LixColors.TextSecondary,
                     )
@@ -240,6 +247,7 @@ fun PlacementResultScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(vertical = 24.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -291,7 +299,7 @@ fun PlacementResultScreen(
                 }
             }
         }
-        Spacer(modifier = Modifier.weight(1f))
+        Spacer(modifier = Modifier.height(12.dp))
         Button(
             onClick = onContinue,
             interactionSource = continueInteraction,
@@ -383,8 +391,15 @@ private fun SkillUpdateRow(update: SkillUpdateSummary) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
+            val phraseTitle = if (update.sandhiPhonetic.isBlank() ||
+                update.sandhiPhonetic.equals(update.targetScript, ignoreCase = true)
+            ) {
+                update.targetScript
+            } else {
+                "${update.sandhiPhonetic}  ${update.targetScript}"
+            }
             Text(
-                text = "${update.sandhiPhonetic}  ${update.targetScript}",
+                text = phraseTitle,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = LixColors.TextPrimary,
@@ -395,6 +410,7 @@ private fun SkillUpdateRow(update: SkillUpdateSummary) {
                 color = LixColors.TextSecondary,
             )
         }
+        Spacer(modifier = Modifier.width(12.dp))
         Column(horizontalAlignment = Alignment.End) {
             Text(
                 text = stageLabel,

@@ -51,48 +51,58 @@ class AndroidAudioPlayback : AudioPlaybackPort {
     override fun start() {
         if (!running.compareAndSet(false, true)) return
 
-        val minBufferSize = AudioTrack.getMinBufferSize(
-            AudioConfig.OUTPUT_SAMPLE_RATE_HZ,
-            AudioFormat.CHANNEL_OUT_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-        )
-        require(minBufferSize > 0) { "Unsupported AudioTrack configuration (minBuffer=$minBufferSize)" }
+        var track: AudioTrack? = null
+        try {
+            val minBufferSize = AudioTrack.getMinBufferSize(
+                AudioConfig.OUTPUT_SAMPLE_RATE_HZ,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            )
+            require(minBufferSize > 0) { "Unsupported AudioTrack configuration (minBuffer=$minBufferSize)" }
 
-        // Keep at least 200 ms of hardware buffer to absorb Wi-Fi/cellular jitter smoothly.
-        val jitterFloorBytes = (AudioConfig.OUTPUT_SAMPLE_RATE_HZ * AudioConfig.BYTES_PER_SAMPLE) / 5
-        val bufferSize = maxOf(minBufferSize * 2, jitterFloorBytes)
+            // Keep at least 200 ms of hardware buffer to absorb Wi-Fi/cellular jitter smoothly.
+            val jitterFloorBytes = (AudioConfig.OUTPUT_SAMPLE_RATE_HZ * AudioConfig.BYTES_PER_SAMPLE) / 5
+            val bufferSize = maxOf(minBufferSize * 2, jitterFloorBytes)
 
-        val attributes = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-            .build()
+            val attributes = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
 
-        val format = AudioFormat.Builder()
-            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-            .setSampleRate(AudioConfig.OUTPUT_SAMPLE_RATE_HZ)
-            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-            .build()
+            val format = AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(AudioConfig.OUTPUT_SAMPLE_RATE_HZ)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                .build()
 
-        val track = AudioTrack.Builder()
-            .setAudioAttributes(attributes)
-            .setAudioFormat(format)
-            .setBufferSizeInBytes(bufferSize)
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-            .build()
+            track = AudioTrack.Builder()
+                .setAudioAttributes(attributes)
+                .setAudioFormat(format)
+                .setBufferSizeInBytes(bufferSize)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+                .build()
 
-        if (track.state != AudioTrack.STATE_INITIALIZED) {
-            track.release()
+            if (track.state != AudioTrack.STATE_INITIALIZED) {
+                error("AudioTrack failed to initialize")
+            }
+
+            trackPlaying.set(false)
+            idlePollsAfterTurnComplete = 0
+
+            trackLock.withLock {
+                timing.start()
+                audioTrack = track
+            }
+        } catch (t: Throwable) {
+            trackLock.withLock {
+                if (audioTrack === track) {
+                    audioTrack = null
+                }
+            }
+            runCatching { track?.release() }
             running.set(false)
-            error("AudioTrack failed to initialize")
-        }
-
-        trackPlaying.set(false)
-        idlePollsAfterTurnComplete = 0
-
-        trackLock.withLock {
-            timing.start()
-            audioTrack = track
+            throw t
         }
 
         val thread = Thread(

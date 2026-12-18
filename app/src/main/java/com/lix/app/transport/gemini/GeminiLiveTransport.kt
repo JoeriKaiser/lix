@@ -26,6 +26,7 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -54,6 +55,7 @@ class GeminiLiveTransport(
     override val framesDropped: StateFlow<Long> = _framesDropped.asStateFlow()
 
     private val activeSocket = AtomicReference<WebSocket?>(null)
+    private val connectGeneration = AtomicLong(0L)
     private val setupReady = AtomicBoolean(false)
 
     private sealed interface OutboundPayload {
@@ -70,6 +72,8 @@ class GeminiLiveTransport(
         _framesSent.value = 0L
         _framesDropped.value = 0L
         setupReady.set(false)
+        val generation = connectGeneration.incrementAndGet()
+        val closedOrFailed = AtomicBoolean(false)
 
         val channel = Channel<OutboundPayload>(
             capacity = OUTBOUND_AUDIO_QUEUE_CAPACITY,
@@ -90,7 +94,11 @@ class GeminiLiveTransport(
             request,
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
-                    if (activeSocket.get() !== webSocket) return
+                    if (connectGeneration.get() != generation || closedOrFailed.get()) {
+                        webSocket.close(NORMAL_CLOSURE_CODE, null)
+                        return
+                    }
+                    activeSocket.set(webSocket)
                     Log.i(TAG, "WebSocket opened (HTTP ${response.code}), sending setup")
                     _events.tryEmit(TransportEvent.Connected)
                     val setupJson = GeminiLiveProtocol.encodeSetup(config)
@@ -101,12 +109,12 @@ class GeminiLiveTransport(
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
-                    if (activeSocket.get() !== webSocket) return
+                    if (connectGeneration.get() != generation || closedOrFailed.get()) return
                     handleRawServerPayload(text)
                 }
 
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                    if (activeSocket.get() !== webSocket) return
+                    if (connectGeneration.get() != generation || closedOrFailed.get()) return
                     // Gemini Live frequently sends JSON payloads as binary UTF-8 WebSocket frames.
                     handleRawServerPayload(bytes.utf8())
                 }
@@ -116,7 +124,8 @@ class GeminiLiveTransport(
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    if (activeSocket.compareAndSet(webSocket, null)) {
+                    if (connectGeneration.get() == generation && closedOrFailed.compareAndSet(false, true)) {
+                        activeSocket.compareAndSet(webSocket, null)
                         setupReady.set(false)
                         stopSenderLoop()
                         Log.i(TAG, "WebSocket closed code=$code")
@@ -125,11 +134,13 @@ class GeminiLiveTransport(
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    if (activeSocket.compareAndSet(webSocket, null)) {
+                    if (connectGeneration.get() == generation && closedOrFailed.compareAndSet(false, true)) {
+                        activeSocket.compareAndSet(webSocket, null)
                         setupReady.set(false)
                         stopSenderLoop()
                         val httpDetail = response?.let { " (HTTP ${it.code} ${it.message})" }.orEmpty()
-                        val msg = (t.message ?: "WebSocket connection failed") + httpDetail
+                        val rawMessage = t.message ?: "WebSocket connection failed"
+                        val msg = redactKeyFromMessage(rawMessage) + httpDetail
                         Log.w(TAG, "Gemini Live socket failure http=${response?.code} error=${t.javaClass.simpleName}")
                         _events.tryEmit(TransportEvent.Failure(msg, t))
                     }
@@ -137,8 +148,12 @@ class GeminiLiveTransport(
             },
         )
 
-        activeSocket.set(socket)
-        startSenderLoop(socket, channel)
+        if (connectGeneration.get() == generation && !closedOrFailed.get()) {
+            activeSocket.compareAndSet(null, socket)
+            startSenderLoop(socket, channel)
+        } else {
+            socket.cancel()
+        }
     }
 
     override fun sendAudio(pcm16kFrame: ByteArray, length: Int) {
@@ -174,6 +189,7 @@ class GeminiLiveTransport(
     }
 
     override fun disconnect() {
+        connectGeneration.incrementAndGet()
         setupReady.set(false)
         stopSenderLoop()
         val socket = activeSocket.getAndSet(null)
@@ -186,7 +202,12 @@ class GeminiLiveTransport(
     private var turnAudioBytes = 0L
 
     private fun handleRawServerPayload(rawJson: String) {
-        val decodedEvents = GeminiLiveProtocol.decodeServerMessage(rawJson)
+        val decodedEvents = try {
+            GeminiLiveProtocol.decodeServerMessage(rawJson)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to decode server payload: ${e.javaClass.simpleName}")
+            return
+        }
         if (decodedEvents.isEmpty()) {
             if (!GeminiLiveProtocol.isBenignNoOpFrame(rawJson)) {
                 Log.d(TAG, "Unhandled server frame chars=${rawJson.length}")
@@ -273,6 +294,11 @@ class GeminiLiveTransport(
 
         /** Cap OkHttp's internal write queue (~64 KB) to prevent latency snowball on bad links. */
         private const val MAX_SOCKET_QUEUE_BYTES = 64L * 1024L
+
+        private val KEY_QUERY_REGEX = Regex("([?&]key=)[^&\\s\"'<>]+", RegexOption.IGNORE_CASE)
+
+        internal fun redactKeyFromMessage(message: String): String =
+            KEY_QUERY_REGEX.replace(message, "$1[REDACTED]")
 
         fun defaultOkHttpClient(): OkHttpClient =
             OkHttpClient.Builder()

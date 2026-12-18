@@ -7,9 +7,11 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -34,11 +37,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -63,8 +72,27 @@ fun HomeScreen(
 ) {
     val nextUpEpisode = state.nextUpEpisode
     val completedCount = state.completedEpisodeCount
+    val listState = rememberLazyListState()
+    var hadHero by remember(state.selectedLanguage) { mutableStateOf(nextUpEpisode != null) }
+    var lastLanguageCode by rememberSaveable { mutableStateOf(state.selectedLanguage.code) }
+
+    LaunchedEffect(state.selectedLanguage, nextUpEpisode != null) {
+        val hasHero = nextUpEpisode != null
+        if (hasHero && !hadHero) {
+            listState.scrollToItem(0)
+        }
+        hadHero = hasHero
+    }
+
+    LaunchedEffect(state.selectedLanguage) {
+        if (lastLanguageCode != state.selectedLanguage.code) {
+            lastLanguageCode = state.selectedLanguage.code
+            listState.scrollToItem(0)
+        }
+    }
 
     LazyColumn(
+        state = listState,
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = 8.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(22.dp),
@@ -125,7 +153,9 @@ fun HomeScreen(
                 )
 
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     SecondaryActionButton(
@@ -134,7 +164,9 @@ fun HomeScreen(
                         icon = Icons.Rounded.GraphicEq,
                         iconTint = LixColors.Jade,
                         onClick = onStartFreePractice,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
                     )
                     SecondaryActionButton(
                         title = "Check my level",
@@ -142,7 +174,9 @@ fun HomeScreen(
                         icon = Icons.Rounded.AutoAwesome,
                         iconTint = LixColors.Amber,
                         onClick = onStartPlacement,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
                     )
                 }
             }
@@ -285,8 +319,8 @@ private fun CompactProgressCard(
     onClick: () -> Unit,
 ) {
     val daysByDate = remember(practiceDays) { practiceDays.associateBy { it.dateIso } }
-    val last28Dates = remember {
-        val today = LocalDate.now()
+    val today = LocalDate.now()
+    val last28Dates = remember(today) {
         (27 downTo 0).map { offset ->
             today.minusDays(offset.toLong()).format(DateTimeFormatter.ISO_LOCAL_DATE)
         }
@@ -308,8 +342,8 @@ private fun CompactProgressCard(
                 role = Role.Button,
                 onClick = onClick,
             )
-            .semantics {
-                contentDescription = "Memory and history: $activeSkillCount of $totalSkillCount phrases active, $activeDays active days in the last 28 days"
+            .clearAndSetSemantics {
+                contentDescription = "Memory and history: $activeSkillCount of $totalSkillCount phrases active, $activeDays active days in the last 28 days, $dueReviewCount due for review"
             },
     ) {
         Row(
@@ -347,8 +381,8 @@ private fun CompactProgressCard(
                             val dotColor = when {
                                 rec == null -> LixColors.SurfaceElevated
                                 rec.coldRecalls >= 4 || rec.spokenSeconds >= 180 -> LixColors.Jade
-                                rec.coldRecalls >= 1 || rec.spokenSeconds >= 60 -> LixColors.Jade.copy(alpha = 0.6f)
-                                else -> LixColors.JadeContainer
+                                rec.coldRecalls >= 1 || rec.spokenSeconds >= 60 -> LixColors.Jade.copy(alpha = 0.65f)
+                                else -> LixColors.Jade.copy(alpha = 0.35f)
                             }
                             Box(
                                 modifier = Modifier

@@ -10,9 +10,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
@@ -135,10 +132,10 @@ object GeminiLiveProtocol {
     fun isBenignNoOpFrame(rawJson: String): Boolean {
         val trimmed = rawJson.trim()
         if (trimmed == "{}") return true
-        val root = runCatching { json.parseToJsonElement(trimmed).jsonObject }.getOrNull() ?: return false
+        val root = runCatching { json.parseToJsonElement(trimmed) as? JsonObject }.getOrNull() ?: return false
         if (root.isEmpty()) return true
         if (root.keys == setOf("serverContent")) {
-            val sc = root["serverContent"]?.jsonObject ?: return false
+            val sc = root["serverContent"] as? JsonObject ?: return false
             if (sc.isEmpty() || sc.keys == setOf("generationComplete")) return true
         }
         return false
@@ -146,15 +143,16 @@ object GeminiLiveProtocol {
 
     fun decodeServerMessage(rawJson: String): List<TransportEvent> {
         val root = try {
-            json.parseToJsonElement(rawJson).jsonObject
+            json.parseToJsonElement(rawJson) as? JsonObject
+                ?: return listOf(TransportEvent.Failure("Malformed server JSON"))
         } catch (e: Exception) {
             return listOf(TransportEvent.Failure("Malformed server JSON", e))
         }
 
         val events = mutableListOf<TransportEvent>()
 
-        root["error"]?.jsonObject?.let { errorObj ->
-            val msg = errorObj["message"]?.jsonPrimitive?.contentOrNull ?: "Unknown server error"
+        (root["error"] as? JsonObject)?.let { errorObj ->
+            val msg = (errorObj["message"] as? JsonPrimitive)?.contentOrNull ?: "Unknown server error"
             events.add(TransportEvent.Failure(msg))
             return events
         }
@@ -163,64 +161,61 @@ object GeminiLiveProtocol {
             events.add(TransportEvent.SetupComplete)
         }
 
-        root["sessionResumptionUpdate"]?.jsonObject?.let { update ->
-            val handle = update["newHandle"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            val resumable = update["resumable"]?.jsonPrimitive?.booleanOrNull ?: false
+        (root["sessionResumptionUpdate"] as? JsonObject)?.let { update ->
+            val handle = (update["newHandle"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val resumable = (update["resumable"] as? JsonPrimitive)?.booleanOrNull ?: false
             if (handle.isNotEmpty()) {
                 events.add(TransportEvent.SessionResumptionUpdated(handle = handle, resumable = resumable))
             }
         }
 
-        root["goAway"]?.jsonObject?.let { goAway ->
-            val timeLeft = goAway["timeLeft"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        (root["goAway"] as? JsonObject)?.let { goAway ->
+            val timeLeft = (goAway["timeLeft"] as? JsonPrimitive)?.contentOrNull.orEmpty()
             events.add(TransportEvent.GoAway(timeLeft = timeLeft))
         }
 
-        root["voiceActivity"]?.jsonObject?.let { vad ->
-            when (vad["type"]?.jsonPrimitive?.contentOrNull) {
+        (root["voiceActivity"] as? JsonObject)?.let { vad ->
+            when ((vad["type"] as? JsonPrimitive)?.contentOrNull) {
                 "ACTIVITY_START" -> events.add(TransportEvent.VoiceActivity(speaking = true))
                 "ACTIVITY_END" -> events.add(TransportEvent.VoiceActivity(speaking = false))
             }
         }
 
-        val serverContent = root["serverContent"]?.jsonObject ?: return events
+        val serverContent = root["serverContent"] as? JsonObject ?: return events
 
-        if (serverContent["interrupted"]?.jsonPrimitive?.booleanOrNull == true) {
+        if ((serverContent["interrupted"] as? JsonPrimitive)?.booleanOrNull == true) {
             events.add(TransportEvent.Interrupted)
         }
 
-        serverContent["inputTranscription"]
-            ?.jsonObject
+        (serverContent["inputTranscription"] as? JsonObject)
             ?.get("text")
-            ?.jsonPrimitive
+            ?.let { it as? JsonPrimitive }
             ?.contentOrNull
             ?.takeIf { it.isNotEmpty() }
             ?.let { events.add(TransportEvent.InputTranscriptDelta(it)) }
 
-        serverContent["outputTranscription"]
-            ?.jsonObject
+        (serverContent["outputTranscription"] as? JsonObject)
             ?.get("text")
-            ?.jsonPrimitive
+            ?.let { it as? JsonPrimitive }
             ?.contentOrNull
             ?.takeIf { it.isNotEmpty() }
             ?.let { events.add(TransportEvent.OutputTranscriptDelta(it)) }
 
-        val parts: JsonArray? = serverContent["modelTurn"]
-            ?.jsonObject
-            ?.get("parts")
-            ?.jsonArray
+        val parts: JsonArray? = (serverContent["modelTurn"] as? JsonObject)
+            ?.get("parts") as? JsonArray
 
         parts?.forEach { element ->
-            val inlineData = element.jsonObject["inlineData"]?.jsonObject ?: return@forEach
-            val mimeType = inlineData["mimeType"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            val base64Data = inlineData["data"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val partObj = element as? JsonObject ?: return@forEach
+            val inlineData = partObj["inlineData"] as? JsonObject ?: return@forEach
+            val mimeType = (inlineData["mimeType"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val base64Data = (inlineData["data"] as? JsonPrimitive)?.contentOrNull.orEmpty()
             if (mimeType.startsWith("audio/pcm") && base64Data.isNotEmpty()) {
-                val pcmBytes = Base64.getDecoder().decode(base64Data)
+                val pcmBytes = runCatching { Base64.getDecoder().decode(base64Data) }.getOrNull() ?: return@forEach
                 events.add(TransportEvent.AudioChunk(pcmBytes))
             }
         }
 
-        if (serverContent["turnComplete"]?.jsonPrimitive?.booleanOrNull == true) {
+        if ((serverContent["turnComplete"] as? JsonPrimitive)?.booleanOrNull == true) {
             events.add(TransportEvent.TurnComplete)
         }
 

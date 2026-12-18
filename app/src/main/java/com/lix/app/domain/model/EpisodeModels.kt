@@ -68,6 +68,7 @@ data class LivePropState(
     val prop: SceneProp,
     val frictionTriggered: Boolean = false,
     val frictionBanner: String = "",
+    val mutatedItemId: String? = null,
 )
 
 data class EpisodeProgressRecord(
@@ -117,6 +118,7 @@ data class CallDebriefSummary(
     val completedSessionCount: Int = 0,
     val replayFixItems: List<ReplayFixItem> = emptyList(),
     val annotatedNotes: String = "",
+    val notesPending: Boolean = false,
     val episodeCompleted: Boolean? = null,
 )
 

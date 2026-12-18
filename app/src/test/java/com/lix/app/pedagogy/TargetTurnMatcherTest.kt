@@ -137,6 +137,23 @@ class TargetTurnMatcherTest {
         assertFalse(matcher.isMetaOrHelpTurn("いくらですか？", japanese))
         assertEquals(listOf(latte, milk), matcher.matchedItems("Un café, con leche.", listOf(latte, milk), null, spanish))
         assertFalse(matcher.isMetaOrHelpTurn("¿Cuánto es?", spanish))
+
+        // Japanese Kanji variants and ASCII Romaji without macrons.
+        val hot = item("あつい", "atsui", language = japanese)
+        val cold = item("つめたい", "tsumetai", language = japanese)
+        val coffee = item("コーヒー", "kōhī", language = japanese)
+        val thanks = item("ありがとう", "arigatō", language = japanese)
+        val excuse = item("すみません", "sumimasen", glossEn = "excuse me / sorry", language = japanese)
+        assertTrue(matcher.matchesTarget("熱いコーヒー下さい", hot, japanese))
+        assertTrue(matcher.matchesTarget("冷たいお茶", cold, japanese))
+        assertTrue(matcher.matchesTarget("koohii kudasai", coffee, japanese))
+        assertTrue(matcher.matchesTarget("arigatou", thanks, japanese))
+        assertEquals(excuse, matcher.detectKnownL1Slip("Excuse me, one coffee", listOf(excuse), japanese, BridgeLanguage.ENGLISH))
+
+        // Spanish unaccented ASR output.
+        val howMuch = item("¿Cuánto es?", "¿Cuánto es?", language = spanish)
+        assertTrue(matcher.matchesTarget("un cafe por favor", latte, spanish))
+        assertTrue(matcher.matchesTarget("Cuanto es?", howMuch, spanish))
     }
 
     private fun item(

@@ -8,12 +8,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -28,14 +33,21 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -54,20 +66,29 @@ fun SettingsBottomSheet(
     onSave: (String, String, String, BridgeLanguage, Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var apiKeyText by remember { mutableStateOf(currentApiKey) }
-    var modelText by remember { mutableStateOf(currentModelId) }
-    var voiceText by remember { mutableStateOf(currentVoiceName) }
-    var bridgeLanguage by remember { mutableStateOf(currentBridgeLanguage) }
-    var silenceGateEnabled by remember { mutableStateOf(currentSilenceGateEnabled) }
-    var revealKey by remember { mutableStateOf(false) }
+    var apiKeyText by rememberSaveable { mutableStateOf(currentApiKey) }
+    var modelText by rememberSaveable { mutableStateOf(currentModelId) }
+    var voiceText by rememberSaveable { mutableStateOf(currentVoiceName) }
+    var bridgeCode by rememberSaveable { mutableStateOf(currentBridgeLanguage.code) }
+    val bridgeLanguage = BridgeLanguage.fromCode(bridgeCode)
+    var silenceGateEnabled by rememberSaveable { mutableStateOf(currentSilenceGateEnabled) }
+    var revealKey by rememberSaveable { mutableStateOf(false) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    fun commitSettings() {
+        onSave(apiKeyText, modelText, voiceText, bridgeLanguage, silenceGateEnabled)
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         containerColor = LixColors.Surface,
     ) {
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -77,6 +98,7 @@ fun SettingsBottomSheet(
                     text = "Voice engine settings",
                     style = MaterialTheme.typography.titleMedium,
                     color = LixColors.TextPrimary,
+                    modifier = Modifier.semantics { heading() },
                 )
             }
 
@@ -86,12 +108,17 @@ fun SettingsBottomSheet(
                     onValueChange = { apiKeyText = it },
                     label = { Text("Gemini API key") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Next,
+                    ),
                     visualTransformation = if (revealKey) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {
                         IconButton(onClick = { revealKey = !revealKey }) {
                             Icon(
                                 imageVector = if (revealKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                contentDescription = "Toggle key visibility",
+                                contentDescription = if (revealKey) "Hide API key" else "Show API key",
                             )
                         }
                     },
@@ -110,7 +137,7 @@ fun SettingsBottomSheet(
                     BridgeLanguage.entries.forEach { lang ->
                         FilterChip(
                             selected = bridgeLanguage == lang,
-                            onClick = { bridgeLanguage = lang },
+                            onClick = { bridgeCode = lang.code },
                             label = { Text(lang.displayName) },
                         )
                     }
@@ -137,7 +164,15 @@ fun SettingsBottomSheet(
 
             item {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .toggleable(
+                            value = silenceGateEnabled,
+                            role = Role.Switch,
+                            onValueChange = { silenceGateEnabled = it },
+                        )
+                        .padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -156,7 +191,7 @@ fun SettingsBottomSheet(
                     Spacer(modifier = Modifier.width(12.dp))
                     Switch(
                         checked = silenceGateEnabled,
-                        onCheckedChange = { silenceGateEnabled = it },
+                        onCheckedChange = null,
                     )
                 }
             }
@@ -183,6 +218,14 @@ fun SettingsBottomSheet(
                     onValueChange = { modelText = it },
                     label = { Text("Custom model ID") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Ascii,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = { commitSettings() },
+                    ),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -190,7 +233,7 @@ fun SettingsBottomSheet(
             item {
                 val saveInteraction = remember { MutableInteractionSource() }
                 Button(
-                    onClick = { onSave(apiKeyText, modelText, voiceText, bridgeLanguage, silenceGateEnabled) },
+                    onClick = ::commitSettings,
                     interactionSource = saveInteraction,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier

@@ -21,7 +21,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.lix.app.domain.model.WhisperHint
@@ -44,6 +47,7 @@ fun WhisperHintBanner(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite }
             .clickable(role = Role.Button, onClick = onAdvanceHint),
     ) {
         Row(
@@ -63,12 +67,25 @@ fun WhisperHintBanner(
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = if (hint.step == 1) {
+                    val cueLine = if (hint.step == 1) {
+                        val showScript = hint.cueHanzi.isNotBlank() &&
+                            !hint.cuePhonetic.startsWith(hint.cueHanzi, ignoreCase = true)
+                        if (showScript) {
                             "Starts with ${hint.cuePhonetic} (${hint.cueHanzi})"
                         } else {
+                            "Starts with ${hint.cuePhonetic}"
+                        }
+                    } else {
+                        val sameScript = hint.cueHanzi.isBlank() ||
+                            hint.cuePhonetic.equals(hint.cueHanzi, ignoreCase = true)
+                        if (sameScript) {
+                            "${hint.cuePhonetic} · ${hint.gloss}"
+                        } else {
                             "${hint.cuePhonetic} · ${hint.cueHanzi} · ${hint.gloss}"
-                        },
+                        }
+                    }
+                    Text(
+                        text = cueLine,
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = LixColors.TextPrimary,

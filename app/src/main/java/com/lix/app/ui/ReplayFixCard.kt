@@ -6,8 +6,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -91,8 +93,15 @@ fun ReplayFixCard(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    val phraseTitle = if (item.sandhiPhonetic.isBlank() ||
+                        item.sandhiPhonetic.equals(item.targetScript, ignoreCase = true)
+                    ) {
+                        item.targetScript
+                    } else {
+                        "${item.sandhiPhonetic}  ${item.targetScript}"
+                    }
                     Text(
-                        text = "${item.sandhiPhonetic}  ${item.targetScript}",
+                        text = phraseTitle,
                         style = MaterialTheme.typography.titleMedium,
                         color = LixColors.TextPrimary,
                         modifier = Modifier.semantics { heading() },
@@ -209,12 +218,12 @@ private fun ReplayFeedback(item: ReplayFixItem, nativeReady: Boolean, userReady:
     val comparison = item.comparison.takeIf { canShowComparison }
     val nativeStatus = when {
         item.isRecordingRetry || nativeReady -> null
-        item.isLoadingNative -> "Loading native audio…"
+        item.isLoadingNative -> "Loading native audio..."
         else -> item.nativeError.ifBlank { "Native audio is unavailable." }
     }
     val feedback = when {
         item.isRecordingRetry -> "Say just this phrase."
-        item.isAnalyzingPitch -> nativeStatus ?: "Comparing pitch…"
+        item.isAnalyzingPitch -> nativeStatus ?: "Comparing pitch..."
         !item.contourComparable -> if (nativeReady) {
             "Part of the phrase is missing, so there's no pitch comparison. Listen for the full phrase."
         } else {
@@ -273,26 +282,35 @@ private fun PitchContourOverlay(
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(104.dp)
+                .heightIn(min = 104.dp)
                 .clearAndSetSemantics {},
         ) {
             Row(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (hasRelativeHeight) {
-                    Column(modifier = Modifier.padding(end = 6.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .padding(end = 6.dp),
+                        verticalArrangement = Arrangement.SpaceBetween,
+                    ) {
                         Text("5", style = MaterialTheme.typography.labelSmall, color = LixColors.TextSecondary)
-                        Spacer(modifier = Modifier.weight(1f))
                         Text("3", style = MaterialTheme.typography.labelSmall, color = LixColors.TextSecondary)
-                        Spacer(modifier = Modifier.weight(1f))
                         Text("1", style = MaterialTheme.typography.labelSmall, color = LixColors.TextSecondary)
                     }
                 }
 
-                Canvas(modifier = Modifier.fillMaxSize()) {
+                Canvas(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 88.dp)
+                        .fillMaxHeight(),
+                ) {
                     val w = size.width
                     val h = size.height
                     val padY = 6.dp.toPx()

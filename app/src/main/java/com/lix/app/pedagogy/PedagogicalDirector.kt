@@ -82,7 +82,7 @@ data class FinishedDirectorReport(
 
 /** Call-local teaching, observation and assessment. The controller serializes these events. */
 class PedagogicalDirector(
-    phonetics: MandarinPhoneticsEngine,
+    private val phonetics: MandarinPhoneticsEngine,
     private val onTelemetry: (String) -> Unit = {},
 ) {
     private val matcher = TargetTurnMatcher(phonetics)
@@ -118,7 +118,7 @@ class PedagogicalDirector(
     private var sawUserTurn = false
     private var userAskedForHelp = false
     private var reasonHelp = false
-    private var clarityNoteSent = false
+    private var clarityLastSteeredExchange = Int.MIN_VALUE
     private var pendingFeedback: Feedback? = null
     private var twistPresented = false
     private var twistResponse = false
@@ -271,14 +271,43 @@ class PedagogicalDirector(
         if (target.stage == InCallItemStage.PENDING) return null
         val skill = target.skill
         val firstStep = currentStep <= 0
+        val (cuePhonetic, cueScript) = if (firstStep) {
+            firstStepCue(skill)
+        } else {
+            skill.sandhiPhonetic to skill.targetScript
+        }
         return WhisperHint(
             itemId = skill.id,
             step = if (firstStep) 1 else 2,
-            cuePhonetic = if (firstStep) "${skill.sandhiPhonetic.trim().substringBefore(' ')} ..." else skill.sandhiPhonetic,
-            cueHanzi = if (firstStep) skill.targetScript.take(1) else skill.targetScript,
+            cuePhonetic = cuePhonetic,
+            cueHanzi = cueScript,
             gloss = skill.glossFor(activeBridge),
             orthographyNote = if (firstStep) "" else skill.orthographyNote,
         )
+    }
+
+    private fun firstStepCue(skill: SkillItem): Pair<String, String> {
+        val cleanedScript = skill.targetScript.trimStart('¿', '¡', ' ')
+        val cleanedPhonetic = skill.sandhiPhonetic.trim().trimStart('¿', '¡', ' ')
+        if (activeLanguage == TargetLanguage.MANDARIN) {
+            val firstSyllable = phonetics.annotate(cleanedScript)
+                .filterIsInstance<com.lix.app.phonetics.AnnotatedSegment.MandarinRun>()
+                .flatMap { it.words }
+                .flatMap { it.syllables }
+                .firstOrNull()
+            if (firstSyllable != null) {
+                return "${firstSyllable.surfacePinyin} ..." to firstSyllable.hanzi
+            }
+        }
+        val firstWord = cleanedPhonetic.substringBefore(' ')
+        val phoneticCue = if (' ' in cleanedPhonetic) {
+            "$firstWord ..."
+        } else if (firstWord.length > 3) {
+            "${firstWord.take(2)} ..."
+        } else {
+            "$firstWord ..."
+        }
+        return phoneticCue to cleanedScript.take(1)
     }
 
     fun currentHud(): DirectorHudSnapshot {
@@ -458,7 +487,12 @@ class PedagogicalDirector(
         }
     }
 
-    fun onTutorTurnComplete(tutorTranscript: String, nowMs: Long, canSteer: Boolean = true): TutorTurnSteeringOutcome {
+    fun onTutorTurnComplete(
+        tutorTranscript: String,
+        nowMs: Long,
+        canSteer: Boolean = true,
+        interruptedTranscript: String = "",
+    ): TutorTurnSteeringOutcome {
         if (finished != null) return TutorTurnSteeringOutcome(hud = currentHud())
         val hadUser = sawUserTurn
         val helping = userAskedForHelp
@@ -467,13 +501,19 @@ class PedagogicalDirector(
         userAskedForHelp = false
         reasonHelp = false
         val text = tutorTranscript.trim()
+        val interruptedPartial = interruptedTranscript.trim()
         if (hadUser && text.isNotEmpty()) pacing.completeExchange()
         val intended = pendingIntent
         pendingIntent = null
         val introCandidate = pacing.pendingIntroduction
-        val introExposed = introCandidate != null && text.isNotEmpty() &&
-            matcher.matchesTarget(text, introCandidate.skill, activeLanguage)
-        val intro = pacing.observeIntroduction(introExposed, nowMs)
+        val introSource = text.ifEmpty { interruptedPartial }
+        val introExposed = introCandidate != null && introSource.isNotEmpty() &&
+            matcher.matchesTarget(introSource, introCandidate.skill, activeLanguage)
+        val intro = if (text.isEmpty() && interruptedPartial.isNotEmpty() && !introExposed) {
+            null
+        } else {
+            pacing.observeIntroduction(introExposed, nowMs)
+        }
         if (intro != null) {
             practiceVocabulary.add(intro.skill)
             activeItemId = intro.skill.id
@@ -500,7 +540,7 @@ class PedagogicalDirector(
         }
         val unansweredReason = helpingWithReason && !REASON_REQUEST.containsMatchIn(text)
         val clarityNeeded = vocabularyRepair || unansweredReason
-        if (text.isNotEmpty() && !clarityNeeded) clarityNoteSent = false
+        if (text.isNotEmpty() && !clarityNeeded) clarityLastSteeredExchange = Int.MIN_VALUE
         val friction = activeEpisode?.frictionEvent
         if (!twistPresented && liveProp?.frictionTriggered == true && friction != null && showsTwist(text, friction)) {
             twistPresented = true
@@ -509,8 +549,10 @@ class PedagogicalDirector(
         pacing.checkWindows(nowMs, allowRelease = text.isNotEmpty())
         if (!canSteer || text.isEmpty()) return skip(if (canSteer) "no_output" else "busy")
         if (clarityNeeded) {
-            if (clarityNoteSent) return skip("clarity_pending")
-            clarityNoteSent = true
+            if (clarityLastSteeredExchange != Int.MIN_VALUE && pacing.exchanges < clarityLastSteeredExchange + 2) {
+                return skip("clarity_pending")
+            }
+            clarityLastSteeredExchange = pacing.exchanges
             return steer(
                 kind = "stage0_guardrail",
                 directive = "Answer any clarification first in ${activeBridge.displayName}. Stay in scene and replace the unfamiliar wording with a familiar reaction and one short, answerable question. If a new term is needed, explicitly state its meaning aloud in ${activeBridge.displayName}." +
@@ -767,7 +809,12 @@ class PedagogicalDirector(
                 detail = mutation.detailOverride ?: item.detail,
             )
         }
-        liveProp = LivePropState(current.prop.copy(items = items), true, friction.bannerText)
+        liveProp = LivePropState(
+            prop = current.prop.copy(items = items),
+            frictionTriggered = true,
+            frictionBanner = friction.bannerText,
+            mutatedItemId = mutation?.itemId,
+        )
     }
 
     private fun showsTwist(text: String, friction: FrictionEvent): Boolean {
@@ -834,7 +881,7 @@ class PedagogicalDirector(
         sawUserTurn = false
         userAskedForHelp = false
         reasonHelp = false
-        clarityNoteSent = false
+        clarityLastSteeredExchange = Int.MIN_VALUE
         pendingFeedback = null
         twistPresented = false
         twistResponse = false
@@ -878,7 +925,7 @@ class PedagogicalDirector(
             "DAYTIME FORMULA" to "drowsy|sleepy|somnolence|不困|犯困",
             "OAT MILK ONLY" to "oat milk|lait d'avoine|leche de avena",
             "CHECK €22.50" to "(?:22[.,]50|extra olive|olives? en plus|aceitunas? (?:de más|extra))",
-            "COLD ONLY" to "(?:hot.*sold out|only.*cold|plus de café chaud|アイス.*だけ|ホット.*売り切れ)",
+            "COLD ONLY" to "(?:hot.*(?:sold out|ran out|out)|only.*cold|(?:cold|iced) coffee|plus de café chaud|アイス.*だけ|ホット.*売り切れ|冷たい.*コーヒー)",
             "+¥5 EXTRA" to "(?:5\\s*(?:yen|円)|five yen|cinq yens?)",
         ).mapValues { (_, value) -> Regex(value, RegexOption.IGNORE_CASE) }
     }

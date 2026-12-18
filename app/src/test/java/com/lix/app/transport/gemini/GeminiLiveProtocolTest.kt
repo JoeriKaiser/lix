@@ -107,4 +107,64 @@ class GeminiLiveProtocolTest {
         assertTrue(GeminiLiveProtocol.isBenignNoOpFrame("""{"serverContent":{"generationComplete":true}}"""))
         assertFalse(GeminiLiveProtocol.isBenignNoOpFrame("""{"unknownKey":1}"""))
     }
+
+    @Test
+    fun `decodeServerMessage ignores null fields and malformed audio base64 without throwing`() {
+        val raw = """
+            {
+              "error": null,
+              "voiceActivity": null,
+              "serverContent": {
+                "inputTranscription": null,
+                "outputTranscription": { "text": "好的" },
+                "modelTurn": {
+                  "parts": [
+                    null,
+                    { "inlineData": { "mimeType": "audio/pcm;rate=24000", "data": "not valid base64!!!" } }
+                  ]
+                },
+                "turnComplete": true
+              }
+            }
+        """.trimIndent()
+
+        val events = GeminiLiveProtocol.decodeServerMessage(raw)
+        assertEquals(
+            listOf(
+                TransportEvent.OutputTranscriptDelta("好的"),
+                TransportEvent.TurnComplete,
+            ),
+            events,
+        )
+        assertFalse(GeminiLiveProtocol.isBenignNoOpFrame("""{"serverContent":null}"""))
+    }
+
+    @Test
+    fun `redactKeyFromMessage strips API key query parameters`() {
+        val raw = "Failed to connect to wss://generativelanguage.googleapis.com/ws?key=AIzaFakeSecret123&alt=json"
+        val redacted = GeminiLiveTransport.redactKeyFromMessage(raw)
+        assertFalse(redacted.contains("AIzaFakeSecret123"))
+        assertTrue(redacted.contains("?key=[REDACTED]&alt=json"))
+    }
+
+    @Test
+    fun `extractCandidateJsonText skips thought parts and handles null structures`() {
+        val client = GeminiRestClient()
+        val withThought = """
+            {
+              "candidates": [
+                {
+                  "content": {
+                    "parts": [
+                      { "thought": true, "text": "thinking..." },
+                      { "text": "```json\n{\"ok\":true}\n```" }
+                    ]
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        assertEquals("""{"ok":true}""", client.extractCandidateJsonText(withThought))
+        assertEquals(null, client.extractCandidateJsonText("""{"candidates":null}"""))
+    }
 }

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -33,6 +35,9 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -64,7 +69,7 @@ fun ProgressiveTranscriptContent(
     phonetics: MandarinPhoneticsEngine,
     onPeek: () -> Unit,
 ) {
-    var peeked by remember(entry.id) { mutableStateOf(false) }
+    var peeked by rememberSaveable(entry.id) { mutableStateOf(false) }
 
     val shouldMask = maskTutorText &&
         entry.speaker == Speaker.TUTOR &&
@@ -74,7 +79,8 @@ fun ProgressiveTranscriptContent(
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
-                .clickable {
+                .heightIn(min = 48.dp)
+                .clickable(role = Role.Button) {
                     peeked = true
                     onPeek()
                 }
@@ -87,8 +93,13 @@ fun ProgressiveTranscriptContent(
                 modifier = Modifier.size(18.dp),
             )
             Spacer(modifier = Modifier.width(8.dp))
+            val peekPrompt = if (language == TargetLanguage.MANDARIN) {
+                "Tap to peek Pinyin"
+            } else {
+                "Tap to peek transcript"
+            }
             Text(
-                text = if (entry.isFinal) "Tap to peek Pinyin" else "Listen first · tap to peek",
+                text = if (entry.isFinal) peekPrompt else "Listen first · tap to peek",
                 style = MaterialTheme.typography.bodyMedium,
                 color = LixColors.TextSecondary,
             )
@@ -113,7 +124,7 @@ fun ProgressiveTranscriptContent(
         return
     }
 
-    val cleanedText = remember(entry.text) { sanitizeMandarinDisplayText(entry.text) }
+    val cleanedText = remember(entry.text, phonetics) { sanitizeMandarinDisplayText(entry.text, phonetics) }
     val segments = remember(cleanedText) { phonetics.annotate(cleanedText) }
     val warnings = remember(segments) {
         segments.filterIsInstance<AnnotatedSegment.MandarinRun>()
@@ -121,8 +132,23 @@ fun ProgressiveTranscriptContent(
             .distinct()
     }
 
+    val spokenDescription = remember(segments, warnings, entry.speaker) {
+        val body = segments.joinToString(" ") { segment ->
+            when (segment) {
+                is AnnotatedSegment.PlainText -> segment.text.trim()
+                is AnnotatedSegment.MandarinRun -> segment.words.joinToString(" ") { w ->
+                    "${w.surfacePinyin} (${w.hanzi})${w.trailingPunctuation}"
+                }
+            }
+        }.replace(Regex("\\s+"), " ").trim()
+        val note = warnings.firstOrNull()?.takeIf { entry.speaker == Speaker.TUTOR }
+        if (note != null) "$body. Pronunciation note: $note" else body
+    }
+
     Column(
-        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+        modifier = Modifier
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .clearAndSetSemantics { contentDescription = spokenDescription },
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         FlowRow(
@@ -242,7 +268,7 @@ private fun MandarinSyllableChip(
             Text(
                 text = syllable.hanzi,
                 fontSize = 11.sp,
-                color = LixColors.TextSecondary.copy(alpha = 0.7f),
+                color = LixColors.TextSecondary,
             )
         }
     }
@@ -292,14 +318,29 @@ private fun ToneContourGlyph(
 }
 
 private val QUOTED_HANZI_REGEX = Regex("[\"“”]([\\u4E00-\\u9FFF\\u3400-\\u4DBF，。！？、]+)[\"“”]")
-private val REDUNDANT_PINYIN_AFTER_HANZI_REGEX =
-    Regex("([\\u4E00-\\u9FFF\\u3400-\\u4DBF])\\s*\\([A-Za-zāáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜü\\s'’-]{1,40}\\)")
+private val PAREN_AFTER_HANZI_REGEX =
+    Regex("([\\u4E00-\\u9FFF\\u3400-\\u4DBF])\\s*\\(([^()]{1,40})\\)")
+private val PINYIN_ONLY_PAREN_REGEX =
+    Regex("^[A-Za-z0-5āáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜü\\s'’]+$")
+private val PINYIN_TONE_MARKER_REGEX =
+    Regex("[āáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜü]|[A-Za-z]+[1-5](?:\\b|(?=[A-Za-z]))")
 
 /**
  * Removes quotes wrapping Hanzi runs (the word chip already delimits them, preventing orphan quotes)
- * and strips redundant inline parenthetical Pinyin after Hanzi (already shown on the chip).
+ * and strips redundant inline parenthetical Pinyin after Hanzi while preserving English/French glosses.
  */
-internal fun sanitizeMandarinDisplayText(text: String): String {
+internal fun sanitizeMandarinDisplayText(
+    text: String,
+    phonetics: MandarinPhoneticsEngine? = null,
+): String {
     val unquoted = QUOTED_HANZI_REGEX.replace(text, "$1")
-    return REDUNDANT_PINYIN_AFTER_HANZI_REGEX.replace(unquoted, "$1")
+    return PAREN_AFTER_HANZI_REGEX.replace(unquoted) { match ->
+        val hanzi = match.groupValues[1]
+        val inner = match.groupValues[2].trim()
+        val isRedundantPinyin = inner.isNotEmpty() &&
+            PINYIN_ONLY_PAREN_REGEX.matches(inner) &&
+            PINYIN_TONE_MARKER_REGEX.containsMatchIn(inner) &&
+            (phonetics == null || phonetics.isPinyinText(inner))
+        if (isRedundantPinyin) hanzi else match.value
+    }
 }

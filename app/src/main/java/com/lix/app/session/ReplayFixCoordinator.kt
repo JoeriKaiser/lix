@@ -23,7 +23,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -151,39 +154,46 @@ class ReplayFixCoordinator(
 
     private suspend fun hydrate(owner: Review, debrief: CallDebriefSummary, apiKey: String) {
         val learner = mutableMapOf<String, List<PitchFrame>>()
-        val references = mutableMapOf<String, Native>()
-        for (item in debrief.replayFixItems) {
-            currentCoroutineContext().ensureActive()
-            val clip = runLogged("fetch reference TTS") {
-                referenceTts.getReferenceClip(
-                    apiKey = apiKey,
-                    language = owner.language,
-                    itemId = item.itemId,
-                    phraseText = item.targetScript,
-                    completedSessionCount = debrief.completedSessionCount,
-                )
-            }
-            currentCoroutineContext().ensureActive()
-            val pcm = clip?.let { WavDecoder.toPcm16kMono(it.wavBytes) }
-            val playable = clip?.takeIf { pcm != null && pcm.isNotEmpty() }
-            // Playback does not depend on pitch extraction or waiting for the other references.
-            synchronized(stateLock) {
-                if (owner !== review) return
-                updateItemLocked(item.itemId) {
-                    it.copy(
-                        nativeWavBytes = playable?.wavBytes,
-                        nativeVoiceName = playable?.voiceName.orEmpty(),
-                        isLoadingNative = false,
-                        nativeError = if (playable == null) "Native audio unavailable right now." else "",
-                    )
+        val fetched = coroutineScope {
+            debrief.replayFixItems.map { item ->
+                async {
+                    currentCoroutineContext().ensureActive()
+                    val clip = runLogged("fetch reference TTS") {
+                        referenceTts.getReferenceClip(
+                            apiKey = apiKey,
+                            language = owner.language,
+                            itemId = item.itemId,
+                            phraseText = item.targetScript,
+                            completedSessionCount = debrief.completedSessionCount,
+                        )
+                    }
+                    currentCoroutineContext().ensureActive()
+                    val pcm = clip?.let { WavDecoder.toPcm16kMono(it.wavBytes) }
+                    val playable = clip?.takeIf { pcm != null && pcm.isNotEmpty() }
+                    // Playback does not depend on pitch extraction or waiting for the other references.
+                    synchronized(stateLock) {
+                        if (owner !== review) return@async item.itemId to Native(null, emptyList())
+                        updateItemLocked(item.itemId) {
+                            it.copy(
+                                nativeWavBytes = playable?.wavBytes,
+                                nativeVoiceName = playable?.voiceName.orEmpty(),
+                                isLoadingNative = false,
+                                nativeError = if (playable == null) "Native audio unavailable right now." else "",
+                            )
+                        }
+                    }
+                    val frames = if (pcm != null && pcm.isNotEmpty()) {
+                        runLogged("extract native pitch") { pitchExtractor.extractPitch(pcm) }.orEmpty()
+                    } else {
+                        emptyList()
+                    }
+                    item.itemId to Native(playable, frames)
                 }
-            }
-            val frames = if (pcm != null && pcm.isNotEmpty()) {
-                runLogged("extract native pitch") { pitchExtractor.extractPitch(pcm) }.orEmpty()
-            } else {
-                emptyList()
-            }
-            references[item.itemId] = Native(playable, frames)
+            }.awaitAll()
+        }
+        val references = linkedMapOf<String, Native>()
+        for ((itemId, native) in fetched) {
+            references[itemId] = native
         }
         for (item in debrief.replayFixItems) {
             currentCoroutineContext().ensureActive()

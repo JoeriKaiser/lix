@@ -117,11 +117,11 @@ internal class MandarinTutorCoverage(private val phonetics: MandarinPhoneticsEng
             RegexOption.IGNORE_CASE,
         )
         private val EN_BEFORE = Regex(
-            "\\b(?:to say\\b$LINK$PHRASE$LINK\\bsay|$PHRASE$LINK\\b(?:in Mandarin is|means))$LINK$",
+            "\\b(?:to say\\b$LINK$PHRASE$LINK\\b(?:say|use|try)|$PHRASE$LINK\\b(?:in Mandarin is|means))$LINK$",
             RegexOption.IGNORE_CASE,
         )
         private val FR_BEFORE = Regex(
-            "\\b(?:pour dire\\b$LINK$PHRASE$LINK\\b(?:on dit|dis|dites)|$PHRASE$LINK\\b(?:se dit|veut dire|signifie))$LINK$",
+            "\\b(?:pour dire\\b$LINK$PHRASE$LINK\\b(?:on dit|dis|dites|utilise|utilisez|essaie|essayez)|$PHRASE$LINK\\b(?:se dit|veut dire|signifie))$LINK$",
             RegexOption.IGNORE_CASE,
         )
     }

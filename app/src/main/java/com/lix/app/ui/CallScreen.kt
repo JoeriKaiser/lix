@@ -288,6 +288,8 @@ fun CallScreen(
             latestScorecard = state.latestScorecard,
             sessions = state.recentSessions,
             onDismiss = { showHistory = false },
+            phonetics = phonetics,
+            displayMode = state.scriptDisplayMode,
         )
     }
 }

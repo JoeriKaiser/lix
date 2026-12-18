@@ -5,11 +5,16 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.lix.app.domain.model.BridgeLanguage
 import com.lix.app.domain.model.EpisodeDefinition
 import com.lix.app.domain.model.SceneProp
 import com.lix.app.domain.model.ScenePropType
+import com.lix.app.domain.model.SessionRecord
+import com.lix.app.domain.model.Speaker
 import com.lix.app.domain.model.TargetLanguage
+import com.lix.app.domain.model.TranscriptEntry
 import com.lix.app.ui.theme.LixTheme
 import org.junit.Rule
 import org.junit.Test
@@ -65,5 +70,48 @@ class HomeScreenUiTest {
 
         compose.onNodeWithText("Up next · Episode 06").assertIsDisplayed()
         compose.onNodeWithText("Start episode").assertIsDisplayed()
+    }
+
+    @Test
+    fun historySheetExpandsAndCollapsesPastCallTranscript() {
+        val session = SessionRecord(
+            id = 34L,
+            languageCode = TargetLanguage.MANDARIN.code,
+            levelId = "zero",
+            startedAtMs = 1_700_000_000_000L,
+            endedAtMs = 1_700_000_061_000L,
+            summary = "Cafe practice",
+            annotatedSummary = "Practiced ordering hot coffee.",
+            entries = listOf(
+                TranscriptEntry(1L, Speaker.TUTOR, "Morning! What can I get for you?", 1_000L, isFinal = true),
+                TranscriptEntry(2L, Speaker.SYSTEM, "Interrupted", 2_000L, isFinal = true),
+                TranscriptEntry(3L, Speaker.USER, "我要热的咖啡。", 3_000L, isFinal = true),
+            ),
+        )
+
+        compose.setContent {
+            LixTheme(reducedMotionOverride = true) {
+                HistoryBottomSheet(
+                    language = TargetLanguage.MANDARIN,
+                    bridgeLanguage = BridgeLanguage.ENGLISH,
+                    skillItems = emptyList(),
+                    memory = null,
+                    latestScorecard = null,
+                    sessions = listOf(session),
+                    onDismiss = {},
+                )
+            }
+        }
+
+        compose.onNodeWithText("1m 01s", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("2 turns").assertIsDisplayed()
+        compose.onNodeWithText("Morning! What can I get for you?").assertDoesNotExist()
+
+        compose.onNodeWithText("Practiced ordering hot coffee.").performClick()
+        compose.onNodeWithText("Morning! What can I get for you?").assertIsDisplayed()
+        compose.onNodeWithText("我要热的咖啡。").assertIsDisplayed()
+
+        compose.onNodeWithText("Practiced ordering hot coffee.").performClick()
+        compose.onNodeWithText("Morning! What can I get for you?").assertDoesNotExist()
     }
 }

@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import androidx.core.database.getIntOrNull
+import androidx.core.database.sqlite.transaction
 import com.lix.app.domain.model.EpisodeProgressRecord
 import com.lix.app.domain.model.LearnerMemory
 import com.lix.app.domain.model.MasteryStage
@@ -325,17 +326,16 @@ class SqliteSessionRepository(
         spokenSeconds: Int,
     ) = withContext(Dispatchers.IO) {
         val db = dbHelper.writableDatabase
-        db.beginTransaction()
-        try {
+        db.transaction {
             // Avoid SQLite 3.24+ UPSERT syntax so API 29 (SQLite 3.22) stays supported.
-            db.execSQL(
+            execSQL(
                 """
                 INSERT OR IGNORE INTO practice_days (date_iso, language_code, cold_recalls, repaired_errors, spoken_seconds)
                 VALUES (?, ?, 0, 0, 0)
                 """.trimIndent(),
                 arrayOf<Any>(dateIso, language.code),
             )
-            db.execSQL(
+            execSQL(
                 """
                 UPDATE practice_days
                 SET cold_recalls = cold_recalls + ?,
@@ -345,9 +345,6 @@ class SqliteSessionRepository(
                 """.trimIndent(),
                 arrayOf<Any>(coldRecalls, repairedErrors, spokenSeconds, dateIso, language.code),
             )
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
         _dataVersion.value += 1L
     }
@@ -416,16 +413,15 @@ class SqliteSessionRepository(
         nowMs: Long,
     ) = withContext(Dispatchers.IO) {
         val db = dbHelper.writableDatabase
-        db.beginTransaction()
-        try {
-            db.execSQL(
+        db.transaction {
+            execSQL(
                 """
                 INSERT OR IGNORE INTO episode_progress (episode_id, language_code, status, completed_count, last_played_ms)
                 VALUES (?, ?, 'COMPLETED', 0, ?)
                 """.trimIndent(),
                 arrayOf<Any>(episodeId, language.code, nowMs),
             )
-            db.execSQL(
+            execSQL(
                 """
                 UPDATE episode_progress
                 SET status = 'COMPLETED',
@@ -435,9 +431,6 @@ class SqliteSessionRepository(
                 """.trimIndent(),
                 arrayOf<Any>(nowMs, episodeId),
             )
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
         _dataVersion.value += 1L
     }

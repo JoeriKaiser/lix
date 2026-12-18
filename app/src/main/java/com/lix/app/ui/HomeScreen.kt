@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -34,7 +35,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,8 +69,27 @@ fun HomeScreen(
 ) {
     val nextUpEpisode = state.nextUpEpisode
     val completedCount = state.completedEpisodeCount
+    val listState = rememberLazyListState()
+    var hadHero by remember(state.selectedLanguage) { mutableStateOf(nextUpEpisode != null) }
+    var lastLanguageCode by rememberSaveable { mutableStateOf(state.selectedLanguage.code) }
+
+    LaunchedEffect(state.selectedLanguage, nextUpEpisode != null) {
+        val hasHero = nextUpEpisode != null
+        if (hasHero && !hadHero) {
+            listState.scrollToItem(0)
+        }
+        hadHero = hasHero
+    }
+
+    LaunchedEffect(state.selectedLanguage) {
+        if (lastLanguageCode != state.selectedLanguage.code) {
+            lastLanguageCode = state.selectedLanguage.code
+            listState.scrollToItem(0)
+        }
+    }
 
     LazyColumn(
+        state = listState,
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = 8.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(22.dp),

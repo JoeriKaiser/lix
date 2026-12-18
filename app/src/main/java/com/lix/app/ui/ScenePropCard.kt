@@ -43,6 +43,7 @@ import com.lix.app.domain.model.LivePropState
 import com.lix.app.domain.model.ScenePropItem
 import com.lix.app.domain.model.ScenePropType
 import com.lix.app.ui.theme.LixColors
+import com.lix.app.ui.theme.LocalReducedMotion
 
 /**
  * Collapsible live Scene Prop card shown during episode calls.
@@ -55,6 +56,7 @@ fun ScenePropCard(
     bridgeLanguage: BridgeLanguage,
     modifier: Modifier = Modifier,
 ) {
+    val reducedMotion = LocalReducedMotion.current
     var expanded by remember(propState.prop.title) { mutableStateOf(true) }
 
     LaunchedEffect(propState.frictionTriggered) {
@@ -120,8 +122,8 @@ fun ScenePropCard(
 
             AnimatedVisibility(
                 visible = propState.frictionTriggered && propState.frictionBanner.isNotBlank(),
-                enter = LixMotion.panelEnter(),
-                exit = LixMotion.panelExit(),
+                enter = LixMotion.panelEnter(reducedMotion),
+                exit = LixMotion.panelExit(reducedMotion),
             ) {
                 Surface(
                     color = LixColors.AmberContainer,
@@ -150,8 +152,8 @@ fun ScenePropCard(
 
             AnimatedVisibility(
                 visible = expanded,
-                enter = LixMotion.panelEnter(),
-                exit = LixMotion.panelExit(),
+                enter = LixMotion.panelEnter(reducedMotion),
+                exit = LixMotion.panelExit(reducedMotion),
             ) {
                 Column(
                     modifier = Modifier

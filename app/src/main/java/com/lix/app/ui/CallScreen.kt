@@ -70,6 +70,7 @@ import com.lix.app.domain.model.TranscriptEntry
 import com.lix.app.domain.model.TurnPhase
 import com.lix.app.phonetics.MandarinPhoneticsEngine
 import com.lix.app.ui.theme.LixColors
+import com.lix.app.ui.theme.LocalReducedMotion
 
 @Composable
 fun CallScreen(
@@ -509,8 +510,9 @@ private fun IdleOrConnectingStage(
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val reducedMotion = LocalReducedMotion.current
     val pulseScale by animateFloatAsState(
-        targetValue = 1f + (state.metrics.inputLevel * 0.28f),
+        targetValue = if (reducedMotion) 1f else 1f + (state.metrics.inputLevel * 0.28f),
         animationSpec = tween(durationMillis = 90),
         label = "micPulse",
     )

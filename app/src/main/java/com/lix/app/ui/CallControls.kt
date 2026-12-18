@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import com.lix.app.domain.model.CallState
 import com.lix.app.domain.model.QuickAction
 import com.lix.app.ui.theme.LixColors
+import com.lix.app.ui.theme.LocalReducedMotion
 
 @Composable
 fun BottomCallDock(
@@ -67,6 +68,7 @@ fun BottomCallDock(
     val showHintButton = isActive &&
         !state.directorHud.isPlacementSession &&
         state.directorHud.activeTargetPhrase.isNotBlank()
+    val reducedMotion = LocalReducedMotion.current
     val endInteraction = remember { MutableInteractionSource() }
 
     Column(
@@ -79,8 +81,8 @@ fun BottomCallDock(
     ) {
         AnimatedVisibility(
             visible = isActive && state.whisperHint != null,
-            enter = LixMotion.panelEnter(),
-            exit = LixMotion.panelExit(),
+            enter = LixMotion.panelEnter(reducedMotion),
+            exit = LixMotion.panelExit(reducedMotion),
         ) {
             state.whisperHint?.let { hint ->
                 Column {

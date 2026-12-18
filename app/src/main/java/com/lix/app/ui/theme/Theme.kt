@@ -1,15 +1,22 @@
 package com.lix.app.ui.theme
 
+import android.provider.Settings
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+
+val LocalReducedMotion = compositionLocalOf { false }
 
 object LixColors {
     val Background = Color(0xFF0E1116)
@@ -130,10 +137,34 @@ private val LixTypography = Typography(
 )
 
 @Composable
-fun LixTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = LixColorScheme,
-        typography = LixTypography,
-        content = content,
-    )
+fun LixTheme(
+    reducedMotionOverride: Boolean? = null,
+    content: @Composable () -> Unit,
+) {
+    val context = LocalContext.current
+    val isReducedMotion = reducedMotionOverride ?: remember(context) {
+        try {
+            val animatorScale = Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1.0f,
+            )
+            val transitionScale = Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.TRANSITION_ANIMATION_SCALE,
+                1.0f,
+            )
+            animatorScale == 0f || transitionScale == 0f
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    CompositionLocalProvider(LocalReducedMotion provides isReducedMotion) {
+        MaterialTheme(
+            colorScheme = LixColorScheme,
+            typography = LixTypography,
+            content = content,
+        )
+    }
 }

@@ -69,8 +69,14 @@ internal class SkillEvidence(val skill: SkillItem) {
             // A late error may explain a later repair but cannot replace that success.
             error != null && selectedPassed && attempt.turn < prior.turn -> false
             skill.masteryStage == MasteryStage.NEW -> {
-                // Motor practice is a fallback, never a substitute for a later delayed attempt.
-                if (prior.eligible != attempt.eligible) attempt.eligible else attempt.turn > prior.turn
+                // Motor practice is a fallback, never a substitute for a later delayed attempt,
+                // and a later assisted echo cannot erase an independent delayed pass.
+                val priorIndependentPass = prior.eligible && !prior.assisted && selectedPassed
+                when {
+                    prior.eligible != attempt.eligible -> attempt.eligible
+                    priorIndependentPass && attempt.assisted -> false
+                    else -> attempt.turn > prior.turn
+                }
             }
             // An unexposed first test can qualify; later successes can only earn practice credit.
             prior.turn == firstTestTurn && selectedPassed -> false

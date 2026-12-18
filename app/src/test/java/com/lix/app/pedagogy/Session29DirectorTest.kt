@@ -486,4 +486,23 @@ class Session29DirectorTest {
         assertEquals("Cuánto ...", spanishStep1.cuePhonetic)
         assertEquals("C", spanishStep1.cueHanzi)
     }
+
+    @Test
+    fun `later assisted echo does not erase a NEW item R1 cold win`() {
+        val noodles = episode("zh_ep05_noodle_shop")
+        val call = DirectorCall(listOf(skill("面条")), noodles)
+        call.tutor(5_000, "面条 means noodles.")
+        call.user(8_000, "面条")
+        call.tutor(10_000, "Here is the menu.")
+        call.user(15_000, "好")
+        call.tutor(26_000, "How do you say noodles?")
+        val r1 = call.user(28_000, "面条", onset = 1_200)
+        assertEquals(1, r1.hud.coldRecallsPassed)
+
+        // Tutor later supplies 面条 again and learner echoes it; R1 cold win must stand.
+        call.tutor(96_000, "Here is your 面条.")
+        call.user(98_000, "面条", onset = 800)
+        val report = call.finish(105_000)
+        assertEquals(1, report.coldRecallsPassed)
+    }
 }

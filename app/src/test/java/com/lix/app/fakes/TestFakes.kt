@@ -147,9 +147,10 @@ class InMemorySessionRepository(
         sessions.count { it.languageCode == language.code }
 
     override suspend fun getLatestSummary(language: TargetLanguage): String? =
-        getRecentSessions(language, limit = 1).firstOrNull()?.let { latest ->
-            latest.annotatedSummary.ifBlank { latest.summary }.ifBlank { null }
-        }
+        sessions.asSequence()
+            .filter { it.languageCode == language.code && it.summary.isNotEmpty() }
+            .maxByOrNull { it.startedAtMs }
+            ?.summary
 
     override suspend fun getLearnerMemory(language: TargetLanguage): LearnerMemory? =
         memories[language.code]

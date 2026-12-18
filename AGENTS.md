@@ -90,7 +90,7 @@ Preserve these empirically verified behaviors; re-verify wire changes against li
 ## Stack, verification, and UI gates
 
 - **Stack:** Kotlin 2.3.20, Java 21, AGP 9.0.1, Gradle 9.1.0 (`compileSdk = 36`, `targetSdk = 36`, `minSdk = 29`), Compose BOM `2026.03.01` + Material 3 (`enableEdgeToEdge()`), OkHttp 4.12.0, Coroutines 1.10.2, KotlinX Serialization 1.8.1, ONNX Runtime Android 1.24.3 (SwiftF0).
-- **Primary verification:** Run `make check` (`./gradlew assembleDebug testDebugUnitTest lintDebug` with Gradle daemon and configuration cache warm) and `python3 -B -m unittest discover -s scripts -p 'test_*.py'`.
+- **Primary verification:** Run `make check` for the debug build, JVM tests, lint and Python suite. CI uses the same target. See the [verification roadmap](docs/architecture/agent-code-quality-roadmap.md) for opt-in experiments.
 - **On-device verification:** Run `make android-test` (auto-backs up `lix_sessions.db` via `make backup-db`, installs with `adb install -r`, runs `am instrument`). Inspect device UI via `android screen capture` and `android layout -p`, and render Compose `@Preview` states in [app/src/main/java/com/lix/app/ui/LixPreviews.kt](app/src/main/java/com/lix/app/ui/LixPreviews.kt).
 - **Live call audits and telemetry:** Run `make audit-call` (or `make audit-list`) after live device calls. Emit compact structured logcat events (`LixCall`, `LixDirector`, `ReplayFix`) containing IDs, classifications, timings, and counts only (never secrets, audio, or transcript text) and surface them in [scripts/audit_last_call.py](scripts/audit_last_call.py).
 - **Accessibility:** Maintain `enableEdgeToEdge()` insets, 48 dp minimum touch targets, WCAG 2.2 AA contrast, clear TalkBack semantics, 1.5x font scaling, and `LocalReducedMotion` compliance.

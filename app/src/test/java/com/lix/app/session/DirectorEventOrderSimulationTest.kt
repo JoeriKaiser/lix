@@ -19,6 +19,7 @@ import com.lix.app.phonetics.MandarinPhoneticsEngine
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -64,6 +65,13 @@ class DirectorEventOrderSimulationTest {
             val prefs = ScopedFakePreferences(apiKey = "test-key", silenceGate = true)
             val director = PedagogicalDirector(phonetics)
 
+            val trace = mutableListOf<String>()
+            suspend fun emit(event: TransportEvent) {
+                trace += "${nowMs}:${event.javaClass.simpleName}"
+                transport.emit(event)
+                runCurrent()
+            }
+
             var userSpeaking = false
             var directiveWhileUserSpeaking = false
             val guardedTransport = object : com.lix.app.domain.port.VoiceSessionTransport by transport {
@@ -93,14 +101,14 @@ class DirectorEventOrderSimulationTest {
 
             controller.startSession(TargetLanguage.MANDARIN, ProficiencyLevel.ZERO)
             advanceUntilIdle()
-            transport.emit(TransportEvent.SetupComplete)
+            emit(TransportEvent.SetupComplete)
             advanceUntilIdle()
 
             // Opening tutor turn.
             nowMs += 2_000L
             nanos += 2_000_000_000L
-            transport.emit(TransportEvent.OutputTranscriptDelta(tutorLines[0]))
-            transport.emit(TransportEvent.TurnComplete)
+            emit(TransportEvent.OutputTranscriptDelta(tutorLines[0]))
+            emit(TransportEvent.TurnComplete)
             advanceUntilIdle()
 
             var learnerSpoke = false
@@ -114,14 +122,14 @@ class DirectorEventOrderSimulationTest {
 
                 // Randomly interleave VoiceActivity(false) before or after tutor output begins.
                 userSpeaking = true
-                transport.emit(TransportEvent.VoiceActivity(true))
-                transport.emit(TransportEvent.InputTranscriptDelta(learnerText))
+                emit(TransportEvent.VoiceActivity(true))
+                emit(TransportEvent.InputTranscriptDelta(learnerText))
                 learnerSpoke = true
 
                 val vadEndsAfterTutorStarts = rng.nextBoolean()
                 if (!vadEndsAfterTutorStarts) {
                     userSpeaking = false
-                    transport.emit(TransportEvent.VoiceActivity(false))
+                    emit(TransportEvent.VoiceActivity(false))
                 }
 
                 if (rng.nextInt(5) == 0) {
@@ -129,25 +137,25 @@ class DirectorEventOrderSimulationTest {
                     controller.toggleMute()
                 }
 
-                transport.emit(TransportEvent.OutputTranscriptDelta(tutorText))
+                emit(TransportEvent.OutputTranscriptDelta(tutorText))
                 if (vadEndsAfterTutorStarts) {
                     userSpeaking = false
-                    transport.emit(TransportEvent.VoiceActivity(false))
+                    emit(TransportEvent.VoiceActivity(false))
                 }
 
                 // Randomly simulate barge-in interruption vs normal TurnComplete.
                 if (rng.nextInt(4) == 0) {
-                    transport.emit(TransportEvent.Interrupted)
+                    emit(TransportEvent.Interrupted)
                 } else {
-                    transport.emit(TransportEvent.TurnComplete)
+                    emit(TransportEvent.TurnComplete)
                 }
 
                 // Occasionally simulate a mid-call resumable disconnect + reconnect.
                 if (round == 2 && rng.nextInt(4) == 0) {
-                    transport.emit(TransportEvent.SessionResumptionUpdated("resume-$seed", resumable = true))
-                    transport.emit(TransportEvent.Closed(1006, "transient"))
+                    emit(TransportEvent.SessionResumptionUpdated("resume-$seed", resumable = true))
+                    emit(TransportEvent.Closed(1006, "transient"))
                     advanceUntilIdle()
-                    transport.emit(TransportEvent.SetupComplete)
+                    emit(TransportEvent.SetupComplete)
                 }
                 advanceUntilIdle()
             }
@@ -155,18 +163,18 @@ class DirectorEventOrderSimulationTest {
             controller.endSession()
             advanceUntilIdle()
 
-            assertEquals("Seed $seed: must return to Idle after endSession", CallState.Idle, controller.callState.value)
-            assertTrue("Seed $seed: must never emit [DIRECTOR] directive during learner speech", !directiveWhileUserSpeaking)
+            assertEquals("Seed $seed $trace: must return to Idle after endSession", CallState.Idle, controller.callState.value)
+            assertTrue("Seed $seed $trace: must never emit [DIRECTOR] directive during learner speech", !directiveWhileUserSpeaking)
             if (learnerSpoke) {
-                assertEquals("Seed $seed: must save exactly one session", 1, repo.getSessionCount(TargetLanguage.MANDARIN))
+                assertEquals("Seed $seed $trace: must save exactly one session", 1, repo.getSessionCount(TargetLanguage.MANDARIN))
                 val card = repo.getLatestScorecard(TargetLanguage.MANDARIN)
-                assertNotNull("Seed $seed: must persist a scorecard", card)
-                assertEquals("Seed $seed: scoringVersion must be 2", 2, card!!.scoringVersion)
+                assertNotNull("Seed $seed $trace: must persist a scorecard", card)
+                assertEquals("Seed $seed $trace: scoringVersion must be 2", 2, card!!.scoringVersion)
                 assertTrue(
-                    "Seed $seed: introduced (${card.newItemsCount}) must not exceed budget (${card.maxNewItemsBudget})",
+                    "Seed $seed $trace: introduced (${card.newItemsCount}) must not exceed budget (${card.maxNewItemsBudget})",
                     card.newItemsCount <= card.maxNewItemsBudget,
                 )
-                assertTrue("Seed $seed: retrievalTurns must be non-negative", card.retrievalTurns >= 0)
+                assertTrue("Seed $seed $trace: retrievalTurns must be non-negative", card.retrievalTurns >= 0)
             }
         }
     }

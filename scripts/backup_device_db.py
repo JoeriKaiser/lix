@@ -47,7 +47,7 @@ def main() -> int:
     )
     if check.returncode != 0:
         stderr = (check.stderr or check.stdout or "").strip()
-        if "No such file or directory" in stderr or "is unknown" in stderr:
+        if "No such file or directory" in stderr or "is unknown" in stderr or stderr == f"run-as: unknown package: {PACKAGE_NAME}":
             print("No lix_sessions.db on device yet; skipping backup.")
             return 0
         print(f"Cannot inspect device DB via adb: {stderr}", file=sys.stderr)

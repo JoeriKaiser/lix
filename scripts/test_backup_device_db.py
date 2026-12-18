@@ -19,6 +19,11 @@ class BackupDeviceDbTests(unittest.TestCase):
             with mock.patch("sys.argv", ["backup_device_db.py"]):
                 self.assertEqual(backup_device_db.main(), 0)
 
+    def test_clean_emulator_without_package(self) -> None:
+        missing = subprocess.CompletedProcess(args=["adb"], returncode=1, stderr="run-as: unknown package: com.lix.app")
+        with mock.patch.object(subprocess, "run", return_value=missing), mock.patch("sys.argv", ["backup"]):
+            self.assertEqual(0, backup_device_db.main())
+
     def test_fails_closed_when_pulled_db_lacks_sqlite_magic(self) -> None:
         fake_ls = subprocess.CompletedProcess(args=["adb"], returncode=0, stdout="databases/lix_sessions.db\n", stderr="")
         fake_cat = subprocess.CompletedProcess(args=["adb"], returncode=0, stdout=b"not sqlite", stderr=b"")

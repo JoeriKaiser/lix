@@ -32,7 +32,7 @@ import java.util.concurrent.atomic.AtomicReference
 /**
  * Bidirectional WebSocket transport for Gemini Live.
  *
- * Outbound audio frames flow through a bounded drop-oldest channel (~320 ms max buffer) so
+ * Outbound audio frames flow through a bounded drop-oldest channel (~640 ms max buffer) so
  * mobile network stalls drop stale frames instead of building up multi-second lag.
  */
 class GeminiLiveTransport(
@@ -58,7 +58,7 @@ class GeminiLiveTransport(
     private val connectGeneration = AtomicLong(0L)
     private val setupReady = AtomicBoolean(false)
 
-    private sealed interface OutboundPayload {
+    internal sealed interface OutboundPayload {
         data class AudioFrame(val pcm16kBytes: ByteArray) : OutboundPayload
         data object AudioStreamEnd : OutboundPayload
     }
@@ -75,15 +75,7 @@ class GeminiLiveTransport(
         val generation = connectGeneration.incrementAndGet()
         val closedOrFailed = AtomicBoolean(false)
 
-        val channel = Channel<OutboundPayload>(
-            capacity = OUTBOUND_AUDIO_QUEUE_CAPACITY,
-            onBufferOverflow = BufferOverflow.DROP_OLDEST,
-            onUndeliveredElement = { dropped ->
-                if (dropped is OutboundPayload.AudioFrame) {
-                    _framesDropped.value += 1L
-                }
-            },
-        )
+        val channel = newAudioChannel()
         outboundAudioChannel = channel
 
         val request = Request.Builder()
@@ -156,10 +148,22 @@ class GeminiLiveTransport(
         }
     }
 
+    internal fun newAudioChannel() = Channel<OutboundPayload>(
+        capacity = OUTBOUND_AUDIO_QUEUE_CAPACITY,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        onUndeliveredElement = { dropped ->
+            if (dropped is OutboundPayload.AudioFrame) {
+                _framesDropped.value += 1L
+            }
+        },
+    )
+
     override fun sendAudio(pcm16kFrame: ByteArray, length: Int) {
         if (!setupReady.get() || length <= 0) return
-        val channel = outboundAudioChannel ?: return
+        enqueueAudio(outboundAudioChannel ?: return, pcm16kFrame, length)
+    }
 
+    internal fun enqueueAudio(channel: Channel<OutboundPayload>, pcm16kFrame: ByteArray, length: Int) {
         // Copy out of the capture ring/reused buffer before crossing thread boundaries.
         val copy = pcm16kFrame.copyOf(length)
         val result = channel.trySend(OutboundPayload.AudioFrame(copy))

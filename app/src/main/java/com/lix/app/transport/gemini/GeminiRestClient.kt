@@ -1,17 +1,25 @@
 package com.lix.app.transport.gemini
 
 import android.util.Log
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 data class GeminiRestResponse(
     val modelId: String,
@@ -31,7 +39,7 @@ class GeminiRestClient(
         isLenient = true
     }
 
-    fun generateJsonContent(
+    suspend fun generateJsonContent(
         apiKey: String,
         payload: JsonObject,
         logTag: String,
@@ -49,7 +57,7 @@ class GeminiRestClient(
                 .post(bodyStr.toRequestBody(JSON_MEDIA_TYPE))
                 .build()
             try {
-                okHttpClient.newCall(request).execute().use { response ->
+                executeCancellable(request).use { response ->
                     if (!response.isSuccessful) {
                         Log.w(logTag, "Gemini REST ($modelId) HTTP ${response.code}")
                         if (response.code == 404 || response.code == 429 || response.code in 500..599) {
@@ -63,6 +71,8 @@ class GeminiRestClient(
                     }
                     Log.w(logTag, "Gemini REST ($modelId) returned no candidate text")
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w(logTag, "Gemini REST ($modelId) failed: ${e.javaClass.simpleName}")
             }
@@ -70,21 +80,39 @@ class GeminiRestClient(
         return null
     }
 
+    private suspend fun executeCancellable(request: Request): Response =
+        suspendCancellableCoroutine { cont ->
+            val call = okHttpClient.newCall(request)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(
+                object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (cont.isActive) cont.resumeWithException(e)
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        if (cont.isActive) {
+                            cont.resume(response)
+                        } else {
+                            response.close()
+                        }
+                    }
+                },
+            )
+        }
+
     fun extractCandidateJsonText(rawBody: String): String? {
-        val root = runCatching { json.parseToJsonElement(rawBody).jsonObject }.getOrNull() ?: return null
-        val text = root["candidates"]
-            ?.jsonArray
-            ?.firstOrNull()
-            ?.jsonObject
-            ?.get("content")
-            ?.jsonObject
-            ?.get("parts")
-            ?.jsonArray
-            ?.firstOrNull()
-            ?.jsonObject
-            ?.get("text")
-            ?.jsonPrimitive
-            ?.contentOrNull
+        val root = runCatching { json.parseToJsonElement(rawBody) as? JsonObject }.getOrNull() ?: return null
+        val candidates = root["candidates"] as? JsonArray ?: return null
+        val firstCandidate = candidates.firstOrNull() as? JsonObject ?: return null
+        val content = firstCandidate["content"] as? JsonObject ?: return null
+        val parts = content["parts"] as? JsonArray ?: return null
+
+        val text = parts.asSequence()
+            .mapNotNull { it as? JsonObject }
+            .filter { (it["thought"] as? JsonPrimitive)?.booleanOrNull != true }
+            .mapNotNull { (it["text"] as? JsonPrimitive)?.contentOrNull }
+            .firstOrNull { it.isNotBlank() }
             ?: return null
 
         return text.trim()

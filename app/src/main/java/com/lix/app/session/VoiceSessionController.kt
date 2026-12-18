@@ -411,7 +411,7 @@ class VoiceSessionController(
         transportReady.set(false)
         val finishedPlan = activePlan
         val wasPlacement = isPlacementMode
-        if (learnerTurn?.vadEnded == true) {
+        if (learnerTurn?.entryId != null) {
             evaluatePendingUserTurn(finishedTiming, allowAudit = false)
         }
         finishedTiming.closeIntervals(hasUnfinalizedText = learnerTurn?.entryId != null)
@@ -1104,6 +1104,10 @@ class VoiceSessionController(
         eventJob = null
         reconnectJob?.cancel()
         reconnectJob = null
+        _whisperHint.value = null
+        turnAudioBuffer.clear()
+        turnRecordingRingBuffer.clear()
+        learnerTurn = null
         _callState.value = CallState.Error(message)
         teardownJob = scope.launch(audioLifecycleDispatcher) {
             teardownHardwareSync()

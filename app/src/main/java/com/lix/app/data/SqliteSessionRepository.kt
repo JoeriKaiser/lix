@@ -153,7 +153,7 @@ class SqliteSessionRepository(
         limit: Int,
     ): List<SessionRecord> = withContext(Dispatchers.IO) {
         val db = dbHelper.readableDatabase
-        val records = mutableListOf<SessionRecord>()
+        val headers = mutableListOf<SessionRecord>()
 
         db.query(
             "sessions",
@@ -174,23 +174,25 @@ class SqliteSessionRepository(
             limit.toString(),
         ).use { cursor ->
             while (cursor.moveToNext()) {
-                val id = cursor.getLong(0)
-                val entries = loadEntriesForSession(db, id)
-                records.add(
+                headers.add(
                     SessionRecord(
-                        id = id,
+                        id = cursor.getLong(0),
                         languageCode = cursor.getString(1),
                         levelId = cursor.getString(2),
                         startedAtMs = cursor.getLong(3),
                         endedAtMs = cursor.getLong(4),
                         summary = cursor.getString(5),
                         annotatedSummary = cursor.getString(6).orEmpty(),
-                        entries = entries,
+                        entries = emptyList(),
                     ),
                 )
             }
         }
-        records
+        if (headers.isEmpty()) return@withContext emptyList()
+        val entriesBySession = loadEntriesForSessions(db, headers.map { it.id })
+        headers.map { session ->
+            session.copy(entries = entriesBySession[session.id].orEmpty())
+        }
     }
 
     override suspend fun getSessionCount(language: TargetLanguage): Int = withContext(Dispatchers.IO) {
@@ -323,17 +325,30 @@ class SqliteSessionRepository(
         spokenSeconds: Int,
     ) = withContext(Dispatchers.IO) {
         val db = dbHelper.writableDatabase
-        db.execSQL(
-            """
-            INSERT INTO practice_days (date_iso, language_code, cold_recalls, repaired_errors, spoken_seconds)
-            VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT(date_iso, language_code) DO UPDATE SET
-                cold_recalls = cold_recalls + excluded.cold_recalls,
-                repaired_errors = repaired_errors + excluded.repaired_errors,
-                spoken_seconds = spoken_seconds + excluded.spoken_seconds
-            """.trimIndent(),
-            arrayOf<Any>(dateIso, language.code, coldRecalls, repairedErrors, spokenSeconds),
-        )
+        db.beginTransaction()
+        try {
+            // Avoid SQLite 3.24+ UPSERT syntax so API 29 (SQLite 3.22) stays supported.
+            db.execSQL(
+                """
+                INSERT OR IGNORE INTO practice_days (date_iso, language_code, cold_recalls, repaired_errors, spoken_seconds)
+                VALUES (?, ?, 0, 0, 0)
+                """.trimIndent(),
+                arrayOf<Any>(dateIso, language.code),
+            )
+            db.execSQL(
+                """
+                UPDATE practice_days
+                SET cold_recalls = cold_recalls + ?,
+                    repaired_errors = repaired_errors + ?,
+                    spoken_seconds = spoken_seconds + ?
+                WHERE date_iso = ? AND language_code = ?
+                """.trimIndent(),
+                arrayOf<Any>(coldRecalls, repairedErrors, spokenSeconds, dateIso, language.code),
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
         _dataVersion.value += 1L
     }
 
@@ -401,17 +416,29 @@ class SqliteSessionRepository(
         nowMs: Long,
     ) = withContext(Dispatchers.IO) {
         val db = dbHelper.writableDatabase
-        db.execSQL(
-            """
-            INSERT INTO episode_progress (episode_id, language_code, status, completed_count, last_played_ms)
-            VALUES (?, ?, 'COMPLETED', 1, ?)
-            ON CONFLICT(episode_id) DO UPDATE SET
-                status = 'COMPLETED',
-                completed_count = completed_count + 1,
-                last_played_ms = excluded.last_played_ms
-            """.trimIndent(),
-            arrayOf<Any>(episodeId, language.code, nowMs),
-        )
+        db.beginTransaction()
+        try {
+            db.execSQL(
+                """
+                INSERT OR IGNORE INTO episode_progress (episode_id, language_code, status, completed_count, last_played_ms)
+                VALUES (?, ?, 'COMPLETED', 0, ?)
+                """.trimIndent(),
+                arrayOf<Any>(episodeId, language.code, nowMs),
+            )
+            db.execSQL(
+                """
+                UPDATE episode_progress
+                SET status = 'COMPLETED',
+                    completed_count = completed_count + 1,
+                    last_played_ms = ?
+                WHERE episode_id = ?
+                """.trimIndent(),
+                arrayOf<Any>(nowMs, episodeId),
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
         _dataVersion.value += 1L
     }
 
@@ -446,32 +473,39 @@ class SqliteSessionRepository(
         return runCatching { json.decodeFromString(stringListSerializer, raw) }.getOrDefault(emptyList())
     }
 
-    private fun loadEntriesForSession(db: SQLiteDatabase, sessionId: Long): List<TranscriptEntry> {
-        val list = mutableListOf<TranscriptEntry>()
+    private fun loadEntriesForSessions(
+        db: SQLiteDatabase,
+        sessionIds: List<Long>,
+    ): Map<Long, List<TranscriptEntry>> {
+        if (sessionIds.isEmpty()) return emptyMap()
+        val placeholders = sessionIds.joinToString(",") { "?" }
+        val args = sessionIds.map { it.toString() }.toTypedArray()
+        val grouped = linkedMapOf<Long, MutableList<TranscriptEntry>>()
         db.query(
             "transcript_entries",
-            arrayOf("id", "speaker", "text", "timestamp_ms"),
-            "session_id = ?",
-            arrayOf(sessionId.toString()),
+            arrayOf("session_id", "id", "speaker", "text", "timestamp_ms"),
+            "session_id IN ($placeholders)",
+            args,
             null,
             null,
-            "seq ASC",
+            "session_id ASC, seq ASC",
         ).use { cursor ->
             while (cursor.moveToNext()) {
-                val speaker = runCatching { Speaker.valueOf(cursor.getString(1)) }
+                val sessionId = cursor.getLong(0)
+                val speaker = runCatching { Speaker.valueOf(cursor.getString(2)) }
                     .getOrDefault(Speaker.SYSTEM)
-                list.add(
+                grouped.getOrPut(sessionId) { mutableListOf() }.add(
                     TranscriptEntry(
-                        id = cursor.getLong(0),
+                        id = cursor.getLong(1),
                         speaker = speaker,
-                        text = cursor.getString(2),
-                        timestampMs = cursor.getLong(3),
+                        text = cursor.getString(3),
+                        timestampMs = cursor.getLong(4),
                         isFinal = true,
                     ),
                 )
             }
         }
-        return list
+        return grouped
     }
 
     private inner class LixDbHelper(context: Context, databaseName: String) : SQLiteOpenHelper(
@@ -480,6 +514,11 @@ class SqliteSessionRepository(
         null,
         DATABASE_VERSION,
     ) {
+        override fun onConfigure(db: SQLiteDatabase) {
+            super.onConfigure(db)
+            db.setForeignKeyConstraintsEnabled(true)
+        }
+
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL(
                 """

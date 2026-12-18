@@ -99,3 +99,21 @@ dependencies {
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.espresso.core)
 }
+
+val allowWipeDeviceData = providers.gradleProperty("allowWipeDeviceData")
+    .map { it.equals("true", ignoreCase = true) }
+    .orElse(false)
+
+tasks.configureEach {
+    if (name.startsWith("connected") && name.endsWith("AndroidTest")) {
+        val allowed = allowWipeDeviceData
+        doFirst {
+            if (!allowed.get()) {
+                throw GradleException(
+                    "Blocked $name because AGP uninstalls com.lix.app on teardown and wipes lix_sessions.db. " +
+                        "Use `make android-test` instead, or pass -PallowWipeDeviceData=true on a disposable emulator.",
+                )
+            }
+        }
+    }
+}

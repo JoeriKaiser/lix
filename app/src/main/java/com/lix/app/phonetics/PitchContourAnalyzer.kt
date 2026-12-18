@@ -3,6 +3,7 @@ package com.lix.app.phonetics
 import com.lix.app.domain.model.NormalizedContour
 import com.lix.app.domain.model.PitchFrame
 import com.lix.app.domain.model.ToneComparisonResult
+import com.lix.app.domain.model.ToneOutcome
 import kotlin.math.abs
 import kotlin.math.ln
 
@@ -31,18 +32,32 @@ object PitchContourAnalyzer {
     private const val SHAPE_MATCH_THRESHOLD = 0.65f
     private const val REGISTER_SHIFT_THRESHOLD = 0.90f
 
-    /**
-     * Computes speaker-wide P5 and P95 voiced Hz bounds across multiple clips when available,
-     * preserving true register height on short single-syllable utterances.
-     */
-    fun estimateSpeakerBoundsHz(allFrames: List<PitchFrame>): Pair<Float, Float>? {
-        val voiced = extractCleanVoicedHz(allFrames)
-        if (voiced.size < 12) return null
-        val sorted = voiced.sorted()
-        val p5 = percentile(sorted, 0.05)
-        val p95 = percentile(sorted, 0.95)
-        return if (p95 > p5 * 1.15f) p5 to p95 else null
+    // Two selected replay clips are not enough to estimate even an advisory speaker range.
+    private const val MIN_CALIBRATION_CLIPS = 3
+
+    data class Calibration(val usableClipCount: Int, val boundsHz: Pair<Float, Float>?)
+
+    /** Call separately for each voice. Filter within each clip, never across recording boundaries. */
+    fun calibrate(clips: Collection<List<PitchFrame>>): Calibration {
+        val pooled = if (clips.size >= MIN_CALIBRATION_CLIPS) ArrayList<Float>() else null
+        var usableCount = 0
+        for (clip in clips) {
+            val track = extractVoicedTrack(clip)
+            if (track.abstentionReason != null) continue
+            usableCount++
+            pooled?.addAll(track.hz)
+        }
+        if (pooled == null || usableCount < MIN_CALIBRATION_CLIPS) return Calibration(usableCount, null)
+        pooled.sort()
+        val low = percentile(pooled, 0.05)
+        val high = percentile(pooled, 0.95)
+        return Calibration(usableCount, if (hasUsableSpan(low, high)) low to high else null)
     }
+
+    private fun hasUsableSpan(low: Float, high: Float): Boolean =
+        low in MIN_SPEECH_HZ..MAX_SPEECH_HZ &&
+            high in low..MAX_SPEECH_HZ &&
+            ln(high.toDouble() / low) >= MIN_LOG_SPAN
 
     fun normalize(
         frames: List<PitchFrame>,
@@ -50,48 +65,52 @@ object PitchContourAnalyzer {
         speakerMaxHz: Float? = null,
         targetPoints: Int = CONTOUR_POINTS,
     ): NormalizedContour {
-        val cleanVoiced = extractCleanVoicedHz(frames)
-        if (cleanVoiced.size < NormalizedContour.MIN_VOICED_FRAMES) {
+        val track = extractVoicedTrack(frames)
+        val cleanVoiced = track.hz
+        if (track.abstentionReason != null || targetPoints < NormalizedContour.MIN_RELIABLE_POINTS) {
             return NormalizedContour(
                 points = emptyList(),
                 minHz = 0f,
                 maxHz = 0f,
                 voicedFrameCount = cleanVoiced.size,
+                abstentionReason = track.abstentionReason ?: "short_grid",
             )
         }
 
-        val sorted = cleanVoiced.sorted()
-        val uttP5 = percentile(sorted, 0.05)
-        val uttP95 = percentile(sorted, 0.95)
-        val hasSpeakerBounds = speakerMinHz != null && speakerMaxHz != null && speakerMaxHz > speakerMinHz * 1.15f
+        val uttP5 = percentile(track.sorted, 0.05)
+        val uttP95 = percentile(track.sorted, 0.95)
+        val logP5 = ln(uttP5.toDouble())
+        val logP95 = ln(uttP95.toDouble())
+        val rawSpan = logP95 - logP5
+        val shapeSpan = rawSpan.coerceAtLeast(MIN_LOG_SPAN)
+        val shapeMin = (logP5 + logP95 - shapeSpan) / 2.0
+        val shape = projectToGrid(cleanVoiced, targetPoints, shapeMin, shapeSpan)
 
-        val refMinHz = if (hasSpeakerBounds) minOf(speakerMinHz, uttP5) else uttP5
-        val refMaxHz = if (hasSpeakerBounds) maxOf(speakerMaxHz, uttP95) else uttP95
-
-        var logMin = ln(refMinHz.toDouble())
-        var logMax = ln(refMaxHz.toDouble())
-        val rawSpan = logMax - logMin
-        val usedSpanFloor = rawSpan < MIN_LOG_SPAN
-        if (usedSpanFloor) {
-            val mid = (logMin + logMax) / 2.0
-            logMin = mid - (MIN_LOG_SPAN / 2.0)
-            logMax = mid + (MIN_LOG_SPAN / 2.0)
+        if (speakerMinHz != null && speakerMaxHz != null && hasUsableSpan(speakerMinHz, speakerMaxHz)) {
+            // Don't expand a speaker's range to fit the very recording whose height we compare.
+            val low = ln(speakerMinHz.toDouble())
+            val high = ln(speakerMaxHz.toDouble())
+            val overlay = if (speakerMinHz == uttP5 && speakerMaxHz == uttP95) {
+                shape
+            } else {
+                projectToGrid(cleanVoiced, targetPoints, low, high - low)
+            }
+            return NormalizedContour(
+                points = overlay,
+                minHz = speakerMinHz,
+                maxHz = speakerMaxHz,
+                voicedFrameCount = cleanVoiced.size,
+                hasSpeakerBounds = true,
+                utterancePoints = if (overlay === shape) null else shape,
+            )
         }
-        val safeSpan = (logMax - logMin).coerceAtLeast(MIN_LOG_SPAN)
 
-        val chaoSeries = cleanVoiced.map { hz ->
-            val t = 1.0 + 4.0 * ((ln(hz.toDouble()) - logMin) / safeSpan)
-            t.toFloat().coerceIn(1.0f, 5.0f)
-        }
-
-        val resampled = resampleToGrid(chaoSeries, targetPoints)
         return NormalizedContour(
-            points = resampled,
-            minHz = refMinHz,
-            maxHz = refMaxHz,
+            points = shape,
+            minHz = uttP5,
+            maxHz = uttP95,
             voicedFrameCount = cleanVoiced.size,
-            usedSpanFloor = usedSpanFloor && !hasSpeakerBounds,
-            hasSpeakerBounds = hasSpeakerBounds,
+            usedSpanFloor = rawSpan < MIN_LOG_SPAN,
         )
     }
 
@@ -101,97 +120,126 @@ object PitchContourAnalyzer {
     ): ToneComparisonResult? {
         if (!userContour.isReliable || !nativeContour.isReliable) return null
 
-        val userPts = userContour.points
-        val nativePts = nativeContour.points
-        val userMean = userPts.average().toFloat()
-        val nativeMean = nativePts.average().toFloat()
+        // Speaker ranges can have very different widths. Neither range sets the shape scale.
+        val userPts = userContour.utterancePoints ?: userContour.points
+        val nativePts = nativeContour.utterancePoints ?: nativeContour.points
+        val shapeError = bandedDtwDistance(
+            userPts,
+            userPts.average().toFloat(),
+            nativePts,
+            nativePts.average().toFloat(),
+        )
 
-        // Register height is only apples-to-apples when BOTH contours share multi-clip speaker
-        // calibration and neither hit the flat-tone span floor. Comparing a speaker-calibrated
-        // learner against a single-clip self-normalized native creates ~1.0 Chao phantom bias.
+        // A self-normalized curve has no speaker-relative height, even when its mean is close.
         val registerComparable = userContour.hasSpeakerBounds &&
             nativeContour.hasSpeakerBounds &&
             !userContour.usedSpanFloor &&
             !nativeContour.usedSpanFloor
-        val registerShift = if (registerComparable) userMean - nativeMean else 0f
-
-        val userCentered = userPts.map { it - userMean }
-        val nativeCentered = nativePts.map { it - nativeMean }
-        val shapeError = bandedDtwDistance(userCentered, nativeCentered, DTW_BAND)
-
-        val isGood = shapeError <= SHAPE_MATCH_THRESHOLD &&
-            (!registerComparable || abs(registerShift) <= REGISTER_SHIFT_THRESHOLD)
-        val diagnosis = buildDiagnosis(
-            userPts = userPts,
-            nativePts = nativePts,
-            shapeError = shapeError,
-            registerShift = registerShift,
-            isGood = isGood,
-        )
+        val registerShift = if (registerComparable) {
+            (userContour.points.average() - nativeContour.points.average()).toFloat()
+        } else {
+            null
+        }
+        val outcome = classify(shapeError, registerShift)
 
         return ToneComparisonResult(
             userContour = userContour,
             nativeContour = nativeContour,
             shapeError = shapeError,
             registerShift = registerShift,
-            diagnosis = diagnosis,
-            isGoodMatch = isGood,
+            diagnosis = buildDiagnosis(userPts, nativePts, outcome, registerShift),
+            outcome = outcome,
         )
+    }
+
+    internal fun classify(shapeError: Float, registerShift: Float?): ToneOutcome = when {
+        shapeError > SHAPE_MATCH_THRESHOLD -> ToneOutcome.SHAPE_MISMATCH
+        registerShift == null -> ToneOutcome.SHAPE_ONLY
+        abs(registerShift) > REGISTER_SHIFT_THRESHOLD -> ToneOutcome.HEIGHT_DIFFERENCE
+        else -> ToneOutcome.AGREEMENT
     }
 
     private fun buildDiagnosis(
         userPts: List<Float>,
         nativePts: List<Float>,
-        shapeError: Float,
-        registerShift: Float,
-        isGood: Boolean,
-    ): String {
-        if (isGood) return "Strong tone contour match."
-        if (shapeError > SHAPE_MATCH_THRESHOLD) {
+        outcome: ToneOutcome,
+        registerShift: Float?,
+    ): String = when (outcome) {
+        ToneOutcome.SHAPE_ONLY -> "Your pitch shape is close. Pitch height is uncertain."
+        ToneOutcome.AGREEMENT -> "Pitch shape and relative height are close to the reference."
+        ToneOutcome.HEIGHT_DIFFERENCE -> if (checkNotNull(registerShift) < 0f) {
+            "Try the phrase a little higher in your range."
+        } else {
+            "Try the phrase a little lower in your range."
+        }
+        ToneOutcome.SHAPE_MISMATCH -> {
             val nativeDelta = nativePts.last() - nativePts.first()
             val userDelta = userPts.last() - userPts.first()
-            return when {
+            when {
                 nativeDelta <= -1.2f && userDelta > -0.5f ->
-                    "Native drops sharply here; let your pitch fall cleanly."
+                    "The reference falls. Try lowering your pitch toward the end."
                 nativeDelta >= 1.0f && userDelta < 0.3f ->
-                    "Native rises here; lift your pitch smoothly toward the end."
-                nativePts.min() <= 1.8f && userPts.min() >= 2.4f ->
-                    "Try dipping lower into your vocal range on the third tone."
-                else ->
-                    "Pitch curve drifted from the native contour; listen and match the shape."
+                    "The reference rises. Try lifting your pitch toward the end."
+                nativePts.max() - nativePts.min() < 0.5f ->
+                    "The reference stays level. Try keeping your pitch steady."
+                else -> "Listen for where the reference pitch changes direction."
             }
-        }
-        return if (registerShift < 0f) {
-            "Contour shape is close; try starting slightly higher in your range."
-        } else {
-            "Contour shape is close; try starting slightly lower in your range."
         }
     }
 
-    private fun extractCleanVoicedHz(frames: List<PitchFrame>): List<Float> {
-        val raw = frames
-            .filter { it.confidence >= VOICED_CONFIDENCE_THRESHOLD && it.pitchHz in MIN_SPEECH_HZ..MAX_SPEECH_HZ }
-            .map { it.pitchHz }
-        if (raw.size < 3) return raw
+    private class VoicedTrack(
+        val hz: List<Float>,
+        val sorted: List<Float>,
+        val abstentionReason: String?,
+    )
 
-        // 3-point median filter strips isolated 1-frame octave glitches while preserving tone slopes.
-        val smoothed = ArrayList<Float>(raw.size)
-        for (i in raw.indices) {
-            if (i == 0 || i == raw.lastIndex) {
-                smoothed.add(raw[i])
+    private fun extractVoicedTrack(frames: List<PitchFrame>): VoicedTrack {
+        val hz = ArrayList<Float>()
+        var firstVoiced = -1
+        var lastVoiced = -1
+        var jumps = 0
+        for ((index, frame) in frames.withIndex()) {
+            if (frame.confidence !in VOICED_CONFIDENCE_THRESHOLD..1f || frame.pitchHz !in MIN_SPEECH_HZ..MAX_SPEECH_HZ) continue
+            if (firstVoiced < 0) {
+                firstVoiced = index
             } else {
-                smoothed.add(medianOf3(raw[i - 1], raw[i], raw[i + 1]))
+                // Check the sequence we will actually resample, including across confidence gaps.
+                val previous = hz.last()
+                if (maxOf(previous, frame.pitchHz) > 1.2f * minOf(previous, frame.pitchHz)) jumps++
             }
+            lastVoiced = index
+            hz.add(frame.pitchHz)
         }
-        if (smoothed.size < NormalizedContour.MIN_VOICED_FRAMES) return smoothed
+        val rawCount = hz.size
+        if (rawCount < NormalizedContour.MIN_VOICED_FRAMES) return VoicedTrack(hz, emptyList(), "too_few_voiced")
 
-        // Reject creaky-voice / octave-halving clusters far from the utterance median F0.
-        val sorted = smoothed.sorted()
+        // Preserve the original left neighbor while removing isolated glitches in place.
+        var left = hz.first()
+        for (i in 1 until hz.lastIndex) {
+            val current = hz[i]
+            hz[i] = medianOf3(left, current, hz[i + 1])
+            left = current
+        }
+        val sorted = hz.toMutableList()
+        sorted.sort()
         val medianHz = sorted[sorted.size / 2]
         val minBand = medianHz * OCTAVE_LOW_RATIO
         val maxBand = medianHz * OCTAVE_HIGH_RATIO
-        val inBand = smoothed.filter { it in minBand..maxBand }
-        return if (inBand.size >= NormalizedContour.MIN_VOICED_FRAMES) inBand else smoothed
+        if (sorted.first() < minBand || sorted.last() > maxBand) {
+            hz.removeAll { it !in minBand..maxBand }
+            sorted.removeAll { it !in minBand..maxBand }
+        }
+
+        // Ignore quiet padding around an isolated phrase. Do not stretch sparse surviving frames
+        // or a minority of stable pitch estimates into an apparently complete 32-point curve.
+        val reason = when {
+            hz.size < NormalizedContour.MIN_VOICED_FRAMES -> "too_few_voiced"
+            hz.size * 4 < rawCount * 3 -> "octave_noise"
+            hz.size * 3 < lastVoiced - firstVoiced + 1 -> "sparse_voicing"
+            jumps * 4 > rawCount - 1 -> "unstable_pitch"
+            else -> null
+        }
+        return VoicedTrack(hz, sorted, reason)
     }
 
     private fun medianOf3(a: Float, b: Float, c: Float): Float =
@@ -206,37 +254,41 @@ object PitchContourAnalyzer {
         return sorted[lo] * (1f - frac) + sorted[hi] * frac
     }
 
-    private fun resampleToGrid(series: List<Float>, count: Int): List<Float> {
-        if (series.isEmpty() || count <= 0) return emptyList()
-        if (series.size == 1) return List(count) { series[0] }
-        val out = ArrayList<Float>(count)
-        val lastIdx = series.lastIndex.toDouble()
-        for (i in 0 until count) {
-            val pos = if (count == 1) 0.0 else (i.toDouble() / (count - 1).toDouble()) * lastIdx
-            val lo = pos.toInt().coerceIn(0, series.lastIndex)
-            val hi = (lo + 1).coerceAtMost(series.lastIndex)
+    private fun projectToGrid(hz: List<Float>, count: Int, logMin: Double, logSpan: Double): List<Float> {
+        fun project(index: Int): Float =
+            (1.0 + 4.0 * (ln(hz[index].toDouble()) - logMin) / logSpan).toFloat().coerceIn(1f, 5f)
+
+        val last = hz.lastIndex
+        return List(count) { i ->
+            val pos = i.toDouble() * last / (count - 1)
+            val lo = pos.toInt()
             val frac = (pos - lo).toFloat()
-            out.add(series[lo] * (1f - frac) + series[hi] * frac)
+            val left = project(lo)
+            if (frac == 0f) left else left + (project(lo + 1) - left) * frac
         }
-        return out
     }
 
-    private fun bandedDtwDistance(a: List<Float>, b: List<Float>, band: Int): Float {
+    private fun bandedDtwDistance(a: List<Float>, meanA: Float, b: List<Float>, meanB: Float): Float {
         val n = a.size
         val m = b.size
-        if (n == 0 || m == 0) return Float.POSITIVE_INFINITY
-        val effectiveBand = maxOf(band, abs(n - m))
-        val inf = 1e9f
-        val dp = Array(n + 1) { FloatArray(m + 1) { inf } }
-        dp[0][0] = 0f
+        val band = maxOf(DTW_BAND, abs(n - m))
+        var previous = FloatArray(m + 1) { Float.POSITIVE_INFINITY }
+        var current = FloatArray(m + 1)
+        previous[0] = 0f
         for (i in 1..n) {
-            val jStart = maxOf(1, i - effectiveBand)
-            val jEnd = minOf(m, i + effectiveBand)
-            for (j in jStart..jEnd) {
-                val cost = abs(a[i - 1] - b[j - 1])
-                dp[i][j] = cost + minOf(dp[i - 1][j], dp[i][j - 1], dp[i - 1][j - 1])
+            val start = maxOf(1, i - band)
+            val end = minOf(m, i + band)
+            current[start - 1] = Float.POSITIVE_INFINITY
+            if (end < m) current[end + 1] = Float.POSITIVE_INFINITY
+            val centeredA = a[i - 1] - meanA
+            for (j in start..end) {
+                val cost = abs(centeredA - (b[j - 1] - meanB))
+                current[j] = cost + minOf(previous[j], current[j - 1], previous[j - 1])
             }
+            val swap = previous
+            previous = current
+            current = swap
         }
-        return dp[n][m] / maxOf(n, m).toFloat()
+        return previous[m] / maxOf(n, m).toFloat()
     }
 }

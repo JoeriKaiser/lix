@@ -7,19 +7,26 @@ import com.lix.app.domain.model.PitchFrame
 import com.lix.app.domain.model.ReplayFixItem
 import com.lix.app.domain.model.SessionScorecard
 import com.lix.app.domain.model.TargetLanguage
+import com.lix.app.domain.model.ToneOutcome
 import com.lix.app.domain.port.AudioCapturePort
 import com.lix.app.domain.port.ClipPlaybackPort
 import com.lix.app.domain.port.PitchExtractorPort
 import com.lix.app.domain.port.ReferenceAudioClip
 import com.lix.app.domain.port.ReferenceTtsPort
 import com.lix.app.transport.gemini.GeminiReferenceTtsClient
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -117,8 +124,23 @@ class ReplayFixCoordinatorTest {
         assertTrue("Expected retry contour to match native Tone 4", repaired.comparison!!.isGoodMatch)
         assertEquals("Repaired", repaired.reasonLabel)
         assertEquals(1, repairCallbacks)
-        assertTrue("Expected [initial] contour telemetry", telemetryLines.any { it.startsWith("[initial]") && it.contains("shapeErr=") })
-        assertTrue("Expected [retry] contour telemetry", telemetryLines.any { it.startsWith("[retry]") && it.contains("match=true") })
+        assertTrue(telemetryLines.any { it.startsWith("[initial] session=42 ") && it.contains("shapeErr=") })
+        assertTrue(telemetryLines.any { it.startsWith("[retry] session=42 ") && it.contains("match=true") })
+
+        fakeCapture.payload = initialUserPcm
+        recordRetry(coordinator, repaired.itemId)
+        assertEquals(ToneOutcome.SHAPE_MISMATCH, coordinator.state.value.items.single().comparison?.outcome)
+        fakeCapture.payload = retryUserPcm
+        recordRetry(coordinator, repaired.itemId)
+        assertEquals(ToneOutcome.SHAPE_ONLY, coordinator.state.value.items.single().comparison?.outcome)
+        assertEquals(1, repairCallbacks)
+
+        coordinator.stopAndClear()
+        coordinator.prepareForDebrief(sampleDebrief(42L, initialUserPcm), apiKey = "test-key")
+        runCurrent()
+        recordRetry(coordinator, repaired.itemId)
+        assertEquals(ToneOutcome.SHAPE_ONLY, coordinator.state.value.items.single().comparison?.outcome)
+        assertEquals(1, repairCallbacks)
     }
 
     @Test
@@ -184,6 +206,209 @@ class ReplayFixCoordinatorTest {
         advanceUntilIdle()
         assertEquals(-1L, coordinator.state.value.sessionId)
         assertTrue(coordinator.state.value.items.isEmpty())
+    }
+
+    @Test
+    fun `two retries before native arrives leave the newest low-evidence clip playable`() = runTest {
+        val native = CompletableDeferred<ReferenceAudioClip>()
+        val fixture = fixture(
+            reference = { native.await() },
+            pitch = { marker ->
+                when (marker) {
+                    1 -> curve(165f, 165f)
+                    4 -> curve(260f, 158f).take(4)
+                    else -> curve(260f, 158f)
+                }
+            },
+        )
+        val debrief = sampleDebrief(45L, pcm(1))
+        val id = debrief.replayFixItems.single().itemId
+        fixture.coordinator.prepareForDebrief(debrief, apiKey = "test-key")
+        runCurrent()
+        fixture.capture.payload = pcm(3)
+        recordRetry(fixture.coordinator, id)
+        assertTrue(fixture.item.isAnalyzingPitch)
+        fixture.capture.payload = pcm(4)
+        recordRetry(fixture.coordinator, id)
+        assertTrue(fixture.item.isAnalyzingPitch)
+        assertNull(fixture.item.comparison)
+
+        native.complete(nativeClip(2))
+        runCurrent()
+
+        assertFalse(fixture.item.isAnalyzingPitch)
+        assertFalse(fixture.item.isLoadingNative)
+        assertNull(fixture.item.comparison)
+        assertEquals(0, fixture.repairs)
+        fixture.coordinator.playUserClip(id)
+        assertTrue(fixture.playedUser.single().contentEquals(pcm(4)))
+        val lowEvidence = fixture.telemetry.single { it.startsWith("[retry] session=45 ") }
+        assertTrue(lowEvidence.contains("reason=user_too_few_voiced"))
+        assertTrue(lowEvidence.contains("userVoiced=4"))
+        assertTrue(lowEvidence.contains("attempt=2"))
+
+        fixture.capture.payload = pcm(3)
+        recordRetry(fixture.coordinator, id)
+        assertEquals(ToneOutcome.SHAPE_ONLY, fixture.item.comparison?.outcome)
+        assertEquals(1, fixture.repairs)
+    }
+
+    @Test
+    fun `a slow cancelled match cannot replace or credit a newer short recording`() = runTest {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val fixture = fixture(pitch = { marker ->
+            when (marker) {
+                1 -> curve(165f, 165f)
+                3 -> {
+                    withContext(NonCancellable) {
+                        entered.complete(Unit)
+                        release.await()
+                    }
+                    curve(260f, 158f)
+                }
+                else -> curve(260f, 158f)
+            }
+        })
+        val debrief = sampleDebrief(46L, pcm(1))
+        val id = debrief.replayFixItems.single().itemId
+        fixture.coordinator.prepareForDebrief(debrief, apiKey = "test-key")
+        runCurrent()
+        assertEquals(ToneOutcome.SHAPE_MISMATCH, fixture.item.comparison?.outcome)
+        fixture.capture.payload = pcm(3)
+        recordRetry(fixture.coordinator, id)
+        assertTrue(entered.isCompleted)
+        assertTrue(fixture.item.isAnalyzingPitch)
+        val short = ByteArray(640) { 4 }
+        fixture.capture.payload = short
+        recordRetry(fixture.coordinator, id)
+        assertNull(fixture.item.comparison)
+        assertFalse(fixture.item.isAnalyzingPitch)
+
+        release.complete(Unit)
+        runCurrent()
+
+        assertEquals(0, fixture.repairs)
+        assertNull(fixture.item.comparison)
+        assertTrue(fixture.item.userPcm16k.contentEquals(short))
+        assertTrue(fixture.telemetry.single { it.startsWith("[retry] session=46 ") }.contains("reason=short_retry"))
+    }
+
+    @Test
+    fun `native arriving during a fresh capture cannot put the old curve on screen`() = runTest {
+        val native = CompletableDeferred<ReferenceAudioClip>()
+        val fixture = fixture(reference = { native.await() })
+        val debrief = sampleDebrief(47L, pcm(1))
+        val id = debrief.replayFixItems.single().itemId
+        fixture.coordinator.prepareForDebrief(debrief, apiKey = "test-key")
+        runCurrent()
+        fixture.coordinator.toggleRetryRecording(id)
+        runCurrent()
+
+        native.complete(nativeClip(2))
+        runCurrent()
+        assertTrue(fixture.item.isRecordingRetry)
+        assertNull(fixture.item.comparison)
+
+        fixture.coordinator.toggleRetryRecording(id)
+        assertTrue(fixture.item.isAnalyzingPitch)
+        assertTrue(fixture.item.userPcm16k.isEmpty())
+        assertNull(fixture.item.comparison)
+        runCurrent()
+        assertEquals(ToneOutcome.SHAPE_ONLY, fixture.item.comparison?.outcome)
+    }
+
+    @Test
+    fun `cancelled reference clears a waiting retry without losing its playback`() = runTest {
+        val native = CompletableDeferred<ReferenceAudioClip>()
+        val fixture = fixture(reference = { native.await() })
+        val debrief = sampleDebrief(51L, pcm(1))
+        val id = debrief.replayFixItems.single().itemId
+        fixture.coordinator.prepareForDebrief(debrief, apiKey = "test-key")
+        runCurrent()
+        recordRetry(fixture.coordinator, id)
+        assertTrue(fixture.item.isAnalyzingPitch)
+
+        native.cancel()
+        runCurrent()
+
+        assertFalse(fixture.item.isAnalyzingPitch)
+        assertFalse(fixture.item.isLoadingNative)
+        assertNull(fixture.item.comparison)
+        assertTrue(fixture.item.nativeError.isNotBlank())
+        fixture.coordinator.playUserClip(id)
+        assertTrue(fixture.playedUser.single().contentEquals(pcm(3)))
+    }
+
+    @Test
+    fun `only usable clips from one native voice establish symmetric speaker bounds`() = runTest {
+        val fixture = fixture(
+            reference = { id ->
+                val index = id.last().digitToInt()
+                nativeClip(index + 10, voice = if (index <= 3) "Aoede" else "Zephyr")
+            },
+            pitch = { marker ->
+                if (marker == 16) curve(260f, 158f).take(4) else curve(260f, 158f)
+            },
+        )
+        val base = sampleDebrief(48L, pcm(1))
+        val debrief = base.copy(replayFixItems = (1..6).map { index ->
+            base.replayFixItems.single().copy(
+                itemId = "item_$index",
+                userPcm16k = pcm(index),
+                contourComparable = index != 5,
+            )
+        })
+        fixture.coordinator.prepareForDebrief(debrief, apiKey = "test-key")
+        runCurrent()
+
+        val items = fixture.coordinator.state.value.items.associateBy { it.itemId }
+        val bounded = checkNotNull(items.getValue("item_1").comparison)
+        assertTrue(bounded.userContour.hasSpeakerBounds)
+        assertTrue(bounded.nativeContour.hasSpeakerBounds)
+        assertNotNull(bounded.registerShift)
+        val unbounded = checkNotNull(items.getValue("item_4").comparison)
+        assertFalse(unbounded.userContour.hasSpeakerBounds)
+        assertFalse(unbounded.nativeContour.hasSpeakerBounds)
+        assertNull(unbounded.registerShift)
+        assertNull(items.getValue("item_5").comparison)
+        assertNull(items.getValue("item_6").comparison)
+        fixture.coordinator.playUserClip("item_5")
+        fixture.coordinator.playNativeClip("item_6", slow = false)
+        assertTrue(fixture.playedUser.single().contentEquals(pcm(5)))
+        assertEquals(1, fixture.playedNative.size)
+        assertTrue(fixture.telemetry.any { it.contains("item=item_1 voice=Aoede cal=speaker userClips=5 nativeClips=3") })
+        assertTrue(fixture.telemetry.any { it.contains("item=item_4 voice=Zephyr cal=utterance userClips=5 nativeClips=2") })
+        assertTrue(fixture.telemetry.any { it.contains("item=item_5 ") && it.contains("userVoiced=0") && it.contains("reason=omission") })
+        assertTrue(fixture.telemetry.any { it.contains("item=item_6 ") && it.contains("reason=native_too_few_voiced") })
+    }
+
+    @Test
+    fun `clearing review stops capture and rejects native returned by a cancelled producer`() = runTest {
+        val oldNative = CompletableDeferred<ReferenceAudioClip>()
+        var fetches = 0
+        val fixture = fixture(reference = {
+            if (++fetches == 1) withContext(NonCancellable) { oldNative.await() } else nativeClip(3, "Zephyr")
+        })
+        val old = sampleDebrief(49L, pcm(1))
+        val id = old.replayFixItems.single().itemId
+        fixture.coordinator.prepareForDebrief(old, apiKey = "test-key")
+        runCurrent()
+        fixture.coordinator.toggleRetryRecording(id)
+        runCurrent()
+
+        fixture.coordinator.stopAndClear()
+        fixture.coordinator.prepareForDebrief(sampleDebrief(50L, pcm(4)), apiKey = "test-key")
+        runCurrent()
+        oldNative.complete(nativeClip(2))
+        runCurrent()
+
+        assertEquals(1, fixture.capture.stops)
+        assertEquals(50L, fixture.coordinator.state.value.sessionId)
+        assertEquals("Zephyr", fixture.item.nativeVoiceName)
+        assertTrue(fixture.item.userPcm16k.contentEquals(pcm(4)))
+        assertFalse(fixture.item.isRecordingRetry)
+        assertTrue(fixture.telemetry.single().startsWith("[initial] session=50 "))
     }
 
     @Test
@@ -269,12 +494,73 @@ class ReplayFixCoordinatorTest {
         ),
     )
 
-    private class FakeCapture(private val payload: ByteArray) : AudioCapturePort {
+    private fun TestScope.recordRetry(coordinator: ReplayFixCoordinator, id: String) {
+        coordinator.toggleRetryRecording(id)
+        runCurrent()
+        coordinator.toggleRetryRecording(id)
+        runCurrent()
+    }
+
+    private fun TestScope.fixture(
+        reference: suspend (String) -> ReferenceAudioClip = { nativeClip(2) },
+        pitch: suspend (Int) -> List<PitchFrame> = { curve(260f, 158f) },
+    ): Fixture = Fixture(StandardTestDispatcher(testScheduler), reference, pitch)
+
+    private class Fixture(
+        dispatcher: TestDispatcher,
+        reference: suspend (String) -> ReferenceAudioClip,
+        pitch: suspend (Int) -> List<PitchFrame>,
+    ) {
+        val capture = FakeCapture(pcm(3))
+        val telemetry = mutableListOf<String>()
+        val playedUser = mutableListOf<ByteArray>()
+        val playedNative = mutableListOf<ByteArray>()
+        var repairs = 0
+        val coordinator = ReplayFixCoordinator(
+            referenceTts = object : ReferenceTtsPort {
+                override suspend fun getReferenceClip(
+                    apiKey: String,
+                    language: TargetLanguage,
+                    itemId: String,
+                    phraseText: String,
+                    completedSessionCount: Int,
+                ): ReferenceAudioClip = reference(itemId)
+            },
+            pitchExtractor = object : PitchExtractorPort {
+                override suspend fun extractPitch(pcm16kMono: ByteArray): List<PitchFrame> = pitch(pcm16kMono.first().toInt())
+            },
+            clipPlayback = object : ClipPlaybackPort {
+                override fun playPcm16k(pcm16kBytes: ByteArray) { playedUser += pcm16kBytes }
+                override fun playWav(wavBytes: ByteArray, speed: Float) { playedNative += wavBytes }
+                override fun stop() = Unit
+            },
+            audioCapture = capture,
+            onTelemetry = { telemetry += it },
+            onRepairSucceeded = { repairs++ },
+            dispatcher = dispatcher,
+            audioLifecycleDispatcher = dispatcher,
+        )
+        val item get() = coordinator.state.value.items.single()
+    }
+
+    private companion object {
+        fun pcm(marker: Int): ByteArray = ByteArray(TurnAudioBuffer.MIN_AUDITABLE_BYTES + 128) { marker.toByte() }
+
+        fun nativeClip(marker: Int, voice: String = "Aoede"): ReferenceAudioClip =
+            ReferenceAudioClip(WavEncoder.encodePcm16kMono(pcm(marker)), voice, fromCache = true)
+
+        fun curve(first: Float, last: Float): List<PitchFrame> =
+            List(18) { i -> PitchFrame(i * 16, first + (last - first) * (i / 17f), 0.9f) }
+    }
+
+    private class FakeCapture(var payload: ByteArray) : AudioCapturePort {
+        var stops = 0
+            private set
         override val inputLevel = MutableStateFlow(0f)
         override val isAecActive = MutableStateFlow(false)
         override fun start(onFrame: (buffer: ByteArray, length: Int) -> Unit) {
             onFrame(payload, payload.size)
         }
-        override fun stop() = Unit
+        override fun stop() { stops++ }
     }
 }

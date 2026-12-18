@@ -11,24 +11,27 @@ import com.lix.app.domain.model.ToneComparisonResult
 import com.lix.app.domain.port.AudioCapturePort
 import com.lix.app.domain.port.ClipPlaybackPort
 import com.lix.app.domain.port.PitchExtractorPort
+import com.lix.app.domain.port.ReferenceAudioClip
 import com.lix.app.domain.port.ReferenceTtsPort
 import com.lix.app.phonetics.PitchContourAnalyzer
+import com.lix.app.phonetics.PitchContourAnalyzer.Calibration
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicLong
 
 data class ReplayFixState(
     val sessionId: Long = -1L,
@@ -58,400 +61,410 @@ class ReplayFixCoordinator(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val stateLock = Any()
-    private val sessionGeneration = AtomicLong(0L)
-
     private val _state = MutableStateFlow(ReplayFixState())
     val state: StateFlow<ReplayFixState> = _state.asStateFlow()
 
-    private var activeSessionId: Long = -1L
-    private var activeLanguage: TargetLanguage = TargetLanguage.MANDARIN
-    private var hydrateJob: Job? = null
-    private var retryAutoStopJob: Job? = null
-    private var retryScoreJob: Job? = null
-    private var recordingItemId: String? = null
-    private val retryBuffer = TurnAudioBuffer(maxBytes = MAX_RETRY_BYTES)
+    // All mutable review state is guarded by stateLock. Only capture start/stop runs on the
+    // shared audio dispatcher. A cancelled analysis must never cancel a queued microphone stop.
+    private var review: Review? = null
+    private var recording: Recording? = null
+    private val creditedRepairs = mutableSetOf<Pair<Long, String>>()
 
-    @Volatile
-    private var speakerBoundsHz: Pair<Float, Float>? = null
-    private val cachedNativeFrames = ConcurrentHashMap<String, List<PitchFrame>>()
-    private val cachedNativeVoiceByItem = ConcurrentHashMap<String, String>()
-    private val cachedNativeBoundsByVoice = ConcurrentHashMap<String, Pair<Float, Float>>()
+    private class Review(debrief: CallDebriefSummary, val work: CoroutineScope) {
+        val id = debrief.sessionId
+        val language = debrief.language
+        val tracks = debrief.replayFixItems.associate { it.itemId to Track() }
+    }
+
+    private class Track {
+        val reference = CompletableDeferred<Reference>()
+        var attempt = 0
+        var scoreJob: Job? = null
+        var comparison: ToneComparisonResult? = null
+        var hadMismatch = false
+    }
+
+    private class Recording(val owner: Review, val itemId: String) {
+        val buffer = TurnAudioBuffer(maxBytes = MAX_RETRY_BYTES)
+        var timer: Job? = null
+        var discarded = false
+        var started = false // Audio lifecycle dispatcher only.
+    }
+
+    private class Native(val clip: ReferenceAudioClip?, val frames: List<PitchFrame>)
+
+    private class Reference(
+        val native: NormalizedContour,
+        val voice: String,
+        val available: Boolean,
+        val userBounds: Pair<Float, Float>?,
+        val userClips: Int,
+        val nativeClips: Int,
+    )
 
     fun prepareForDebrief(debrief: CallDebriefSummary?, apiKey: String) {
         if (debrief == null) {
             stopAndClear()
             return
         }
-        val myGen: Long
-        synchronized(stateLock) {
-            if (debrief.sessionId == activeSessionId) return
-            activeLanguage = debrief.language
-            myGen = resetInternalLocked(nextSessionId = debrief.sessionId, initialItems = debrief.replayFixItems)
+        val owner = synchronized(stateLock) {
+            if (review?.id == debrief.sessionId) return
+            clearLocked()
+            _state.value = ReplayFixState(debrief.sessionId, debrief.replayFixItems.map {
+                it.copy(isAnalyzingPitch = it.contourComparable)
+            })
+            if (debrief.replayFixItems.isEmpty()) return
+            val work = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
+            Review(debrief, work).also { review = it }
         }
-        clipPlayback.stop()
-
-        val initial = debrief.replayFixItems
-        if (initial.isEmpty()) return
-
-        val job = scope.launch {
-            // Estimate speaker pitch bounds across all buffered user clips first for accurate register height.
-            val userFramesByItem = HashMap<String, List<PitchFrame>>()
-            val allUserFrames = ArrayList<PitchFrame>()
-            for (item in initial) {
-                if (sessionGeneration.get() != myGen) return@launch
-                val frames = runLogged("extract user pitch") { pitchExtractor.extractPitch(item.userPcm16k) }.orEmpty()
-                userFramesByItem[item.itemId] = frames
-                allUserFrames.addAll(frames)
-            }
-            if (sessionGeneration.get() != myGen) return@launch
-            val bounds = PitchContourAnalyzer.estimateSpeakerBoundsHz(allUserFrames)
-            speakerBoundsHz = bounds
-
-            val nativeFramesByVoice = HashMap<String, MutableList<PitchFrame>>()
-            val loadedClips = mutableListOf<Pair<String, Pair<ByteArray, String>>>()
-
-            for (item in initial) {
-                if (sessionGeneration.get() != myGen) return@launch
-                val clip = runLogged("fetch reference TTS") {
-                    referenceTts.getReferenceClip(
-                        apiKey = apiKey,
-                        language = debrief.language,
-                        itemId = item.itemId,
-                        phraseText = item.targetScript,
-                        completedSessionCount = debrief.completedSessionCount,
-                    )
-                }
-                if (sessionGeneration.get() != myGen) return@launch
-
-                if (clip == null) {
-                    updateItemIfCurrent(myGen, item.itemId) {
-                        it.copy(
-                            isLoadingNative = false,
-                            nativeError = "Native audio unavailable right now.",
-                        )
+        owner.work.launch {
+            try {
+                hydrate(owner, debrief, apiKey)
+            } finally {
+                // A cancelled reference producer must also release any waiting retry consumer.
+                var unfinished = false
+                for (track in owner.tracks.values) {
+                    if (!track.reference.isCompleted) {
+                        unfinished = true
+                        track.reference.cancel()
                     }
-                    continue
                 }
-
-                val nativePcm16k = WavDecoder.toPcm16kMono(clip.wavBytes)
-                val nativeFrames = if (nativePcm16k != null && nativePcm16k.isNotEmpty()) {
-                    runLogged("extract native pitch") { pitchExtractor.extractPitch(nativePcm16k) }.orEmpty()
-                } else {
-                    emptyList()
-                }
-                if (sessionGeneration.get() != myGen) return@launch
-
-                cachedNativeFrames[item.itemId] = nativeFrames
-                cachedNativeVoiceByItem[item.itemId] = clip.voiceName
-                nativeFramesByVoice.getOrPut(clip.voiceName) { mutableListOf() }.addAll(nativeFrames)
-                loadedClips.add(item.itemId to (clip.wavBytes to clip.voiceName))
-            }
-
-            // Compute multi-clip native speaker bounds per voice when multiple clips share a voice.
-            for ((voice, frames) in nativeFramesByVoice) {
-                if (loadedClips.count { it.second.second == voice } >= 2) {
-                    PitchContourAnalyzer.estimateSpeakerBoundsHz(frames)?.let { vBounds ->
-                        cachedNativeBoundsByVoice[voice] = vBounds
+                if (unfinished) synchronized(stateLock) {
+                    if (review === owner) {
+                        val state = _state.value
+                        _state.value = state.copy(items = state.items.map {
+                            if (it.isLoadingNative) {
+                                it.copy(
+                                    isLoadingNative = false,
+                                    nativeError = "Native audio unavailable right now.",
+                                    isAnalyzingPitch = false,
+                                )
+                            } else if (owner.tracks.getValue(it.itemId).attempt == 0 && it.isAnalyzingPitch) {
+                                it.copy(isAnalyzingPitch = false)
+                            } else it
+                        })
                     }
                 }
             }
+        }
+    }
 
-            for ((itemId, wavAndVoice) in loadedClips) {
-                if (sessionGeneration.get() != myGen) return@launch
-                val (wavBytes, voiceName) = wavAndVoice
-                val latestItem = _state.value.items.firstOrNull { it.itemId == itemId } ?: continue
-
-                // If the user already completed a retry before hydration finished, score the retry PCM.
-                val effectiveUserFrames = if (latestItem.hasRetried) {
-                    runLogged("extract retried user pitch") { pitchExtractor.extractPitch(latestItem.userPcm16k) }.orEmpty()
-                } else {
-                    userFramesByItem[itemId].orEmpty()
-                }
-                if (sessionGeneration.get() != myGen) return@launch
-
-                val nativeFrames = cachedNativeFrames[itemId].orEmpty()
-                val nativeBounds = cachedNativeBoundsByVoice[voiceName]
-                val useSharedSpeakerCalibration = bounds != null && nativeBounds != null
-                val userContour = PitchContourAnalyzer.normalize(
-                    frames = effectiveUserFrames,
-                    speakerMinHz = if (useSharedSpeakerCalibration) bounds.first else null,
-                    speakerMaxHz = if (useSharedSpeakerCalibration) bounds.second else null,
+    private suspend fun hydrate(owner: Review, debrief: CallDebriefSummary, apiKey: String) {
+        val learner = mutableMapOf<String, List<PitchFrame>>()
+        val references = mutableMapOf<String, Native>()
+        for (item in debrief.replayFixItems) {
+            currentCoroutineContext().ensureActive()
+            val clip = runLogged("fetch reference TTS") {
+                referenceTts.getReferenceClip(
+                    apiKey = apiKey,
+                    language = owner.language,
+                    itemId = item.itemId,
+                    phraseText = item.targetScript,
+                    completedSessionCount = debrief.completedSessionCount,
                 )
-                val nativeContour = PitchContourAnalyzer.normalize(
-                    frames = nativeFrames,
-                    speakerMinHz = if (useSharedSpeakerCalibration) nativeBounds.first else null,
-                    speakerMaxHz = if (useSharedSpeakerCalibration) nativeBounds.second else null,
-                )
-                val comparison = PitchContourAnalyzer.compare(userContour, nativeContour)
-                logContourTelemetry(
-                    phase = "initial",
-                    itemId = itemId,
-                    voiceName = voiceName,
-                    userContour = userContour,
-                    nativeContour = nativeContour,
-                    comparison = comparison,
-                )
-
-                updateItemIfCurrent(myGen, itemId) { current ->
-                    current.copy(
-                        nativeWavBytes = wavBytes,
-                        nativeVoiceName = voiceName,
-                        comparison = comparison,
+            }
+            currentCoroutineContext().ensureActive()
+            val pcm = clip?.let { WavDecoder.toPcm16kMono(it.wavBytes) }
+            val playable = clip?.takeIf { pcm != null && pcm.isNotEmpty() }
+            // Playback does not depend on pitch extraction or waiting for the other references.
+            synchronized(stateLock) {
+                if (owner !== review) return
+                updateItemLocked(item.itemId) {
+                    it.copy(
+                        nativeWavBytes = playable?.wavBytes,
+                        nativeVoiceName = playable?.voiceName.orEmpty(),
                         isLoadingNative = false,
-                        nativeError = "",
-                        reasonLabel = if (current.hasRetried && comparison?.isGoodMatch == true) {
-                            "Repaired"
-                        } else {
-                            current.reasonLabel
-                        },
+                        nativeError = if (playable == null) "Native audio unavailable right now." else "",
                     )
                 }
             }
-        }
-        synchronized(stateLock) {
-            if (sessionGeneration.get() == myGen) {
-                hydrateJob = job
+            val frames = if (pcm != null && pcm.isNotEmpty()) {
+                runLogged("extract native pitch") { pitchExtractor.extractPitch(pcm) }.orEmpty()
             } else {
-                job.cancel()
+                emptyList()
             }
+            references[item.itemId] = Native(playable, frames)
         }
+        for (item in debrief.replayFixItems) {
+            currentCoroutineContext().ensureActive()
+            if (item.contourComparable) learner[item.itemId] = learnerFrames(item.userPcm16k)
+        }
+        val userCalibration = PitchContourAnalyzer.calibrate(learner.values)
+
+        // Keep the calibration set fixed across retries. A retry isn't another independent
+        // reference, and unrelated or unnamed native speakers must never share a range.
+        val byVoice = mutableMapOf<String, MutableList<List<PitchFrame>>>()
+        for (native in references.values) {
+            val voice = native.clip?.voiceName.orEmpty()
+            if (voice.isNotBlank()) byVoice.getOrPut(voice) { mutableListOf() }.add(native.frames)
+        }
+        val voices = byVoice.mapValues { PitchContourAnalyzer.calibrate(it.value) }
+        for (item in debrief.replayFixItems) {
+            currentCoroutineContext().ensureActive()
+            val native = references.getValue(item.itemId)
+            val voice = native.clip?.voiceName.orEmpty()
+            val calibration = voices[voice] ?: PitchContourAnalyzer.calibrate(listOf(native.frames))
+            val reference = buildReference(native, userCalibration, calibration)
+            val track = owner.tracks.getValue(item.itemId)
+            // Measure the original clip as the baseline even when a retry beat the reference.
+            // publish() never replaces a newer recording with this initial curve.
+            publish(owner, item.itemId, 0, reference, learner[item.itemId].orEmpty(), item.contourComparable, item.userPcm16k.size)
+            track.reference.complete(reference)
+        }
+    }
+
+    private fun buildReference(native: Native, learner: Calibration, speaker: Calibration): Reference {
+        val shared = learner.boundsHz != null && speaker.boundsHz != null
+        val bounds = if (shared) speaker.boundsHz else null
+        return Reference(
+            native = PitchContourAnalyzer.normalize(native.frames, bounds?.first, bounds?.second),
+            voice = native.clip?.voiceName.orEmpty(),
+            available = native.clip != null,
+            userBounds = if (shared) learner.boundsHz else null,
+            userClips = learner.usableClipCount,
+            nativeClips = speaker.usableClipCount,
+        )
+    }
+
+    private suspend fun learnerFrames(pcm: ByteArray): List<PitchFrame> {
+        if (pcm.size < TurnAudioBuffer.MIN_AUDITABLE_BYTES) return emptyList()
+        return runLogged("extract user pitch") { pitchExtractor.extractPitch(pcm) }.orEmpty()
     }
 
     fun playUserClip(itemId: String) {
-        cancelRetryRecording()
-        val item = _state.value.items.firstOrNull { it.itemId == itemId } ?: return
-        clipPlayback.playPcm16k(item.userPcm16k)
+        synchronized(stateLock) {
+            discardRecordingLocked()
+            val pcm = _state.value.items.firstOrNull { it.itemId == itemId }?.userPcm16k ?: return
+            if (pcm.isNotEmpty()) clipPlayback.playPcm16k(pcm)
+        }
     }
 
     fun playNativeClip(itemId: String, slow: Boolean) {
-        cancelRetryRecording()
-        val wav = _state.value.items.firstOrNull { it.itemId == itemId }?.nativeWavBytes ?: return
-        clipPlayback.playWav(wav, speed = if (slow) SLOW_PLAYBACK_SPEED else 1.0f)
+        synchronized(stateLock) {
+            discardRecordingLocked()
+            val wav = _state.value.items.firstOrNull { it.itemId == itemId }?.nativeWavBytes ?: return
+            clipPlayback.playWav(wav, speed = if (slow) SLOW_PLAYBACK_SPEED else 1.0f)
+        }
     }
 
     fun toggleRetryRecording(itemId: String) {
-        val myGen: Long
-        val shouldStopExisting: Boolean
         synchronized(stateLock) {
-            if (recordingItemId == itemId) {
-                shouldStopExisting = true
-                myGen = sessionGeneration.get()
-            } else {
-                shouldStopExisting = false
-                if (_state.value.items.none { it.itemId == itemId }) return
-                cancelRetryLocked()
-                myGen = sessionGeneration.get()
-                recordingItemId = itemId
-                retryBuffer.clear()
+            val owner = review ?: return
+            if (itemId !in owner.tracks) return
+            val active = recording
+            if (active?.itemId == itemId) {
+                finishLocked(active)
+                return
             }
+            discardRecordingLocked()
+            clipPlayback.stop()
+            val retry = Recording(owner, itemId)
+            recording = retry
+            updateItemLocked(itemId) { it.copy(isRecordingRetry = true, comparison = null) }
+            scope.launch(audioLifecycleDispatcher) { startCapture(retry) }
         }
+    }
 
-        if (shouldStopExisting) {
-            finishRetryRecording(myGen, itemId)
+    private fun startCapture(retry: Recording) {
+        if (synchronized(stateLock) { retry.discarded || review !== retry.owner }) return
+        try {
+            audioCapture.start(retry.buffer::append)
+            retry.started = true
+        } catch (e: Exception) {
+            try {
+                runLogged("release failed retry capture") { audioCapture.stop() }
+            } finally {
+                synchronized(stateLock) {
+                    if (recording === retry) {
+                        recording = null
+                        restorePlaybackLocked(retry)
+                    }
+                }
+            }
+            if (e is CancellationException) throw e
+            onNonFatalError("start retry capture", e)
             return
         }
+        synchronized(stateLock) {
+            if (recording !== retry) return
+            retry.timer = retry.owner.work.launch {
+                delay(MAX_RETRY_DURATION_MS)
+                synchronized(stateLock) {
+                    if (recording === retry) finishLocked(retry)
+                }
+            }
+        }
+    }
 
-        clipPlayback.stop()
-        updateItemIfCurrent(myGen, itemId) { it.copy(isRecordingRetry = true) }
+    private fun finishLocked(retry: Recording) {
+        recording = null
+        retry.timer?.cancel()
+        val owner = retry.owner
+        val itemId = retry.itemId
+        val track = owner.tracks.getValue(itemId)
+        val attempt = ++track.attempt
+        track.scoreJob?.cancel()
+        track.comparison = null
+        updateItemLocked(itemId) {
+            it.copy(
+                userPcm16k = EMPTY_PCM,
+                comparison = null,
+                isRecordingRetry = false,
+                isAnalyzingPitch = true,
+                hasRetried = true,
+                contourComparable = true,
+                reasonLabel = "Retry recorded",
+            )
+        }
 
         scope.launch(audioLifecycleDispatcher) {
-            val stillRecording = synchronized(stateLock) {
-                sessionGeneration.get() == myGen && recordingItemId == itemId
-            }
-            if (!stillRecording) return@launch
-
-            try {
-                audioCapture.start { buffer, length ->
-                    retryBuffer.append(buffer, length)
+            val pcm = try {
+                if (retry.started && runLogged("stop retry capture") { audioCapture.stop() } != null) {
+                    retry.buffer.snapshotAndClear()
+                } else {
+                    EMPTY_PCM
                 }
             } catch (e: CancellationException) {
+                clearPitchPending(owner, itemId, attempt)
                 throw e
-            } catch (e: Exception) {
-                onNonFatalError("start retry capture", e)
-                synchronized(stateLock) {
-                    if (recordingItemId == itemId) recordingItemId = null
+            }
+            synchronized(stateLock) {
+                if (review !== owner || track.attempt != attempt) return@launch
+                updateItemLocked(itemId) {
+                    it.copy(userPcm16k = pcm, isAnalyzingPitch = pcm.size >= TurnAudioBuffer.MIN_AUDITABLE_BYTES)
                 }
-                updateItemIfCurrent(myGen, itemId) { it.copy(isRecordingRetry = false) }
+                track.scoreJob = owner.work.launch {
+                    try {
+                        val reference = track.reference.await()
+                        val frames = learnerFrames(pcm)
+                        currentCoroutineContext().ensureActive()
+                        publish(owner, itemId, attempt, reference, frames, comparable = true, byteCount = pcm.size)
+                    } finally {
+                        clearPitchPending(owner, itemId, attempt)
+                    }
+                }
             }
         }
+    }
 
-        val timerJob = scope.launch {
-            delay(MAX_RETRY_DURATION_MS)
-            finishRetryRecording(myGen, itemId)
-        }
+    private fun clearPitchPending(owner: Review, itemId: String, attempt: Int) {
         synchronized(stateLock) {
-            if (sessionGeneration.get() == myGen && recordingItemId == itemId) {
-                retryAutoStopJob?.cancel()
-                retryAutoStopJob = timerJob
-            } else {
-                timerJob.cancel()
+            if (review !== owner || owner.tracks.getValue(itemId).attempt != attempt) return
+            if (_state.value.items.any { it.itemId == itemId && it.isAnalyzingPitch }) {
+                updateItemLocked(itemId) { it.copy(isAnalyzingPitch = false) }
             }
         }
+    }
+
+    private fun discardRecordingLocked(restorePlayback: Boolean = true) {
+        val retry = recording ?: return
+        recording = null
+        retry.discarded = true
+        retry.timer?.cancel()
+        if (restorePlayback) restorePlaybackLocked(retry)
+        scope.launch(audioLifecycleDispatcher) {
+            if (retry.started) runLogged("cancel retry capture") { audioCapture.stop() }
+        }
+    }
+
+    private fun restorePlaybackLocked(retry: Recording) {
+        val track = retry.owner.tracks.getValue(retry.itemId)
+        updateItemLocked(retry.itemId) { it.copy(isRecordingRetry = false, comparison = track.comparison) }
     }
 
     fun stopAndClear() {
         synchronized(stateLock) {
-            resetInternalLocked(nextSessionId = -1L, initialItems = emptyList())
+            clearLocked()
+            _state.value = ReplayFixState()
         }
+    }
+
+    private fun clearLocked() {
+        discardRecordingLocked(restorePlayback = false)
+        review?.work?.cancel()
+        review = null
         clipPlayback.stop()
     }
 
-    private fun finishRetryRecording(myGen: Long, itemId: String) {
-        synchronized(stateLock) {
-            if (sessionGeneration.get() != myGen || recordingItemId != itemId) return
-            recordingItemId = null
-            retryAutoStopJob?.cancel()
-            retryAutoStopJob = null
-        }
-
-        updateItemIfCurrent(myGen, itemId) { it.copy(isRecordingRetry = false) }
-
-        val scoreJob = scope.launch(audioLifecycleDispatcher) {
-            runLogged("stop retry capture") { audioCapture.stop() }
-            val newPcm = retryBuffer.snapshotAndClear()
-            if (sessionGeneration.get() != myGen) return@launch
-            if (newPcm.size < TurnAudioBuffer.MIN_AUDITABLE_BYTES) return@launch
-
-            val newUserFrames = runLogged("extract retry pitch") { pitchExtractor.extractPitch(newPcm) }.orEmpty()
-            if (sessionGeneration.get() != myGen) return@launch
-
-            val nativeFrames = cachedNativeFrames[itemId].orEmpty()
-            val voiceName = cachedNativeVoiceByItem[itemId]
-            val nativeBounds = voiceName?.let { cachedNativeBoundsByVoice[it] }
-            val bounds = speakerBoundsHz
-            val useSharedSpeakerCalibration = bounds != null && nativeBounds != null
-
-            val userContour = PitchContourAnalyzer.normalize(
-                frames = newUserFrames,
-                speakerMinHz = if (useSharedSpeakerCalibration) bounds.first else null,
-                speakerMaxHz = if (useSharedSpeakerCalibration) bounds.second else null,
-            )
-            val nativeContour = PitchContourAnalyzer.normalize(
-                frames = nativeFrames,
-                speakerMinHz = if (useSharedSpeakerCalibration) nativeBounds.first else null,
-                speakerMaxHz = if (useSharedSpeakerCalibration) nativeBounds.second else null,
-            )
-            val updatedComparison = PitchContourAnalyzer.compare(userContour, nativeContour)
-            logContourTelemetry(
-                phase = "retry",
-                itemId = itemId,
-                voiceName = voiceName.orEmpty(),
-                userContour = userContour,
-                nativeContour = nativeContour,
-                comparison = updatedComparison,
-            )
-
-            val lang = synchronized(stateLock) { activeLanguage }
-            val wasAlreadyRepaired = _state.value.items.firstOrNull { it.itemId == itemId }?.let {
-                it.hasRetried && it.comparison?.isGoodMatch == true
-            } == true
-
-            updateItemIfCurrent(myGen, itemId) { current ->
-                current.copy(
-                    userPcm16k = newPcm,
-                    comparison = updatedComparison ?: current.comparison,
-                    hasRetried = true,
-                    reasonLabel = if (updatedComparison?.isGoodMatch == true) "Repaired" else "Retry recorded",
-                )
-            }
-
-            if (updatedComparison?.isGoodMatch == true && !wasAlreadyRepaired) {
-                runLogged("record replay repair") { onRepairSucceeded?.invoke(lang) }
-            }
-        }
-
-        synchronized(stateLock) {
-            if (sessionGeneration.get() == myGen) {
-                retryScoreJob?.cancel()
-                retryScoreJob = scoreJob
-            } else {
-                scoreJob.cancel()
-            }
-        }
+    private fun updateItemLocked(itemId: String, transform: (ReplayFixItem) -> ReplayFixItem) {
+        val state = _state.value
+        _state.value = state.copy(items = state.items.map { if (it.itemId == itemId) transform(it) else it })
     }
 
-    private fun cancelRetryRecording() {
-        val activeId: String?
-        val myGen: Long
-        synchronized(stateLock) {
-            myGen = sessionGeneration.get()
-            activeId = cancelRetryLocked()
-        }
-        if (activeId != null) {
-            updateItemIfCurrent(myGen, activeId) { it.copy(isRecordingRetry = false) }
-        }
-    }
-
-    private fun cancelRetryLocked(): String? {
-        retryAutoStopJob?.cancel()
-        retryAutoStopJob = null
-        val activeId = recordingItemId ?: return null
-        recordingItemId = null
-        retryBuffer.clear()
-        scope.launch(audioLifecycleDispatcher) {
-            runLogged("cancel retry capture") { audioCapture.stop() }
-        }
-        return activeId
-    }
-
-    private fun resetInternalLocked(
-        nextSessionId: Long,
-        initialItems: List<ReplayFixItem>,
-    ): Long {
-        val nextGen = sessionGeneration.incrementAndGet()
-        activeSessionId = nextSessionId
-        hydrateJob?.cancel()
-        hydrateJob = null
-        retryScoreJob?.cancel()
-        retryScoreJob = null
-        cancelRetryLocked()
-        speakerBoundsHz = null
-        cachedNativeFrames.clear()
-        cachedNativeVoiceByItem.clear()
-        cachedNativeBoundsByVoice.clear()
-        _state.value = ReplayFixState(sessionId = nextSessionId, items = initialItems)
-        return nextGen
-    }
-
-    private fun updateItemIfCurrent(
-        expectedGen: Long,
+    private fun publish(
+        owner: Review,
         itemId: String,
-        transform: (ReplayFixItem) -> ReplayFixItem,
+        attempt: Int,
+        reference: Reference,
+        frames: List<PitchFrame>,
+        comparable: Boolean,
+        byteCount: Int,
     ) {
-        if (sessionGeneration.get() != expectedGen) return
-        _state.update { current ->
-            if (sessionGeneration.get() != expectedGen) {
-                current
-            } else {
-                current.copy(
-                    items = current.items.map { item ->
-                        if (item.itemId == itemId) transform(item) else item
-                    },
-                )
+        val bounds = reference.userBounds
+        val user = PitchContourAnalyzer.normalize(frames, bounds?.first, bounds?.second)
+        val native = reference.native
+        val reason = when {
+            !comparable -> "omission"
+            byteCount < TurnAudioBuffer.MIN_AUDITABLE_BYTES -> if (attempt == 0) "short_clip" else "short_retry"
+            !reference.available -> "missing_reference"
+            !user.isReliable -> "user_${user.abstentionReason ?: "voicing"}"
+            !native.isReliable -> "native_${native.abstentionReason ?: "voicing"}"
+            else -> null
+        }
+        val result = if (reason == null) PitchContourAnalyzer.compare(user, native) else null
+        val track = owner.tracks.getValue(itemId)
+        val initial = attempt == 0
+        val credit = synchronized(stateLock) {
+            if (review !== owner || (!initial && track.attempt != attempt)) return
+            if (result?.isGoodMatch == false) track.hadMismatch = true
+            val repaired = !initial && track.hadMismatch && result?.isGoodMatch == true
+            if (track.attempt == attempt) {
+                track.comparison = result
+                updateItemLocked(itemId) {
+                    it.copy(
+                        comparison = if (it.isRecordingRetry) null else result,
+                        isAnalyzingPitch = false,
+                        reasonLabel = if (repaired) "Repaired" else it.reasonLabel,
+                    )
+                }
             }
+            logContourTelemetry(owner.id, itemId, attempt, reference, user, result, reason)
+            repaired && creditedRepairs.add(owner.id to itemId)
+        }
+        if (credit && onRepairSucceeded != null) {
+            // Once published, a repair must survive navigation away from the debrief.
+            scope.launch { runLogged("record replay repair") { onRepairSucceeded.invoke(owner.language) } }
         }
     }
 
     private fun logContourTelemetry(
-        phase: String,
+        sessionId: Long,
         itemId: String,
-        voiceName: String,
-        userContour: NormalizedContour,
-        nativeContour: NormalizedContour,
+        attempt: Int,
+        reference: Reference,
+        user: NormalizedContour,
         comparison: ToneComparisonResult?,
+        reason: String?,
     ) {
-        val voiceTag = voiceName.ifBlank { "none" }
-        val userRange = "${userContour.voicedFrameCount}(${userContour.minHz.toInt()}-${userContour.maxHz.toInt()}Hz)"
-        val nativeRange = "${nativeContour.voicedFrameCount}(${nativeContour.minHz.toInt()}-${nativeContour.maxHz.toInt()}Hz)"
-        val message = if (comparison != null) {
-            val shapeStr = String.format(Locale.US, "%.2f", comparison.shapeError)
-            val regStr = String.format(Locale.US, "%+.2f", comparison.registerShift)
-            val calTag = if (userContour.hasSpeakerBounds && nativeContour.hasSpeakerBounds) "speaker" else "utterance"
-            "[$phase] item=$itemId voice=$voiceTag cal=$calTag match=${comparison.isGoodMatch} shapeErr=$shapeStr regShift=$regStr userVoiced=$userRange nativeVoiced=$nativeRange spanFloor=${userContour.usedSpanFloor}/${nativeContour.usedSpanFloor} diag=\"${comparison.diagnosis}\""
-        } else {
-            "[$phase] item=$itemId voice=$voiceTag match=unreliable userVoiced=$userRange nativeVoiced=$nativeRange"
+        val phase = if (attempt == 0) "initial" else "retry"
+        val native = reference.native
+        val cal = if (user.hasSpeakerBounds && native.hasSpeakerBounds) "speaker" else "utterance"
+        val shape = comparison?.let { String.format(Locale.US, "%.2f", it.shapeError) } ?: "na"
+        val shift = comparison?.registerShift?.let { String.format(Locale.US, "%+.2f", it) } ?: "na"
+        val heightReason = when {
+            comparison == null -> "insufficient"
+            comparison.registerShift != null -> "none"
+            reference.userBounds == null -> "no_shared_bounds"
+            else -> "span_floor"
         }
-        onTelemetry(message)
+        onTelemetry(
+            "[$phase] session=$sessionId item=$itemId voice=${reference.voice.ifBlank { "none" }} cal=$cal " +
+                "userClips=${reference.userClips} nativeClips=${reference.nativeClips} " +
+                "match=${comparison?.isGoodMatch ?: "unreliable"} outcome=${comparison?.outcome ?: "INSUFFICIENT"} " +
+                "shapeErr=$shape regShift=$shift userVoiced=${user.voicedFrameCount} nativeVoiced=${native.voicedFrameCount} " +
+                "spanFloor=${user.usedSpanFloor}/${native.usedSpanFloor} reason=${reason ?: "none"} " +
+                "heightReason=$heightReason attempt=$attempt",
+        )
     }
 
     private inline fun <T> runLogged(operation: String, block: () -> T): T? =
@@ -459,12 +472,13 @@ class ReplayFixCoordinator(
             block()
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Throwable) {
+        } catch (e: Exception) {
             onNonFatalError(operation, e)
             null
         }
 
     companion object {
+        private val EMPTY_PCM = ByteArray(0)
         private const val MAX_RETRY_DURATION_MS = 3_500L
         private const val MAX_RETRY_BYTES = 16_000 * 2 * 4 // 4 seconds max
         private const val SLOW_PLAYBACK_SPEED = 0.75f

@@ -1,14 +1,16 @@
 # Lix v2 architecture blueprint: build-ready daily-driver specification
 
-Date: 2026-12-07
-Status: Complete and verified against live `gemini-4-live` and `gemini-3.8-flash-tts` probes
+Original blueprint: 2026-12-07
+
+Sections 1 to 4 specify the current contracts, including SQLite v4 and scoring version 2. Section 2 records earlier wire probes. The historical milestones in section 5 are not verification results for the current build.
+
 Foundation: [docs/research/README.md](../research/README.md) (115+ peer-reviewed references) and empirical device audits from Sessions 1 through 9.
 
 ## 1. Locked scope and decisions
 
 - **Language depth:** Mandarin flagship depth first (word-level Pinyin + sandhi + 10 authored survival episodes + SwiftF0 pitch contours). Japanese and Spanish share the exact same `PedagogicalDirector`, FSRS-5 skill graph, L1 tapering, and episode engine.
 - **Voice roles (no replacement of Gemini 4 Live):** `gemini-4-live` remains 100% the real-time bidirectional Voice Actor for all live conversations. `ReferenceTtsPort` (backed initially by `gemini-3.8-flash-tts` on the existing Google key, swappable to Qwen3-TTS or Seed TTS later) is used strictly for short cached isolated WAV clips on tap-to-hear replays, HVPT drills, and post-call Replay & Fix comparison.
-- **Free-tier safe turn auditing:** Run deterministic local transcript/Pinyin matching on every user turn (0 ms, 0 API calls) and call `gemini-flash-lite-latest` only when an active target turn is ambiguous.
+- **Free-tier safe turn auditing:** Match finalized learner transcripts locally. Reserve `gemini-flash-lite-latest` for ambiguous active target turns.
 - **Personal daily-driver quality, 100% local-first:** Production-grade Android audio resilience (phone-call focus handling, Bluetooth hot-swap), real curriculum, and automated quality scorecards, with zero backend server, zero auth, and zero Play Billing until commercialization is explicitly chosen.
 
 ## 2. Empirically verified wire mechanics
@@ -40,7 +42,7 @@ Two live spikes against Google AI Studio confirmed the exact primitives v2 build
             | input/output transcripts + VAD              ^ hidden [DIRECTOR]
             v                                             | clientContent(turnComplete=false)
 +-------------------------------------------------------------------------+
-| 3. PEDAGOGICAL DIRECTOR PLANE (Deterministic Kotlin FSM + SQLite v3)    |
+| 3. PEDAGOGICAL DIRECTOR PLANE (Deterministic Kotlin FSM + SQLite v4)    |
 |    - Spoken Skill Graph + FSRS-5 scheduler                              |
 |    - EpisodePlanner (3-4 item cap, thematic scenes, fluency calls)      |
 |    - In-call R1/R2/R3 retrieval timer + 45 s new-item spacing floor     |
@@ -66,9 +68,9 @@ Two live spikes against Google AI Studio confirmed the exact primitives v2 build
 
 ## 4. Concrete data models and specifications
 
-### 4.1 SQLite v3 schema (`lix_sessions.db`, in-place migration from v2)
+### 4.1 SQLite v4 schema (`lix_sessions.db`)
 
-Retains `sessions`, `transcript_entries`, and `learner_memory`, and adds four tables:
+Keep `sessions`, `transcript_entries` and `learner_memory`. Version 3 added the four tables below. Version 4 adds six scorecard columns in place. Fresh installs and upgrades use the same schema. Preserve skill rows, placement, earlier episode completions and all session history. Only upgrades from before v3 import legacy learner memory, once after seeding. Reading skills must never promote them from analyzer notes.
 
 ```sql
 CREATE TABLE skill_items (
@@ -80,6 +82,7 @@ CREATE TABLE skill_items (
     gloss_en TEXT NOT NULL,
     gloss_fr TEXT NOT NULL,
     part_of_speech TEXT NOT NULL,             -- FRAME | NOUN | MODIFIER | POLITENESS
+    theme_id TEXT NOT NULL,
     spoken_duration_ms INTEGER NOT NULL,      -- enforced <= 2000 ms for new chunks
     orthography_note TEXT NOT NULL DEFAULT '',-- Bassetti -iu/-ui/-un warning
     mastery_stage TEXT NOT NULL DEFAULT 'NEW',-- NEW | LEARNING | CONSOLIDATING | GRADUATED
@@ -114,15 +117,24 @@ CREATE TABLE practice_days (
 CREATE TABLE session_scorecards (
     session_id INTEGER PRIMARY KEY,
     new_items_count INTEGER NOT NULL,
+    max_new_items_budget INTEGER NOT NULL,
     retrieval_turns INTEGER NOT NULL,
     intro_turns INTEGER NOT NULL,
-    user_floor_share REAL NOT NULL,
+    user_floor_share REAL NOT NULL,           -- -1.0 encodes unavailable, 0 is measured
     auditor_catches INTEGER NOT NULL,
     cold_recalls_passed INTEGER NOT NULL,
     avg_onset_ms INTEGER NOT NULL,
+    scoring_version INTEGER NOT NULL DEFAULT 1,
+    planned_target_count INTEGER,
+    independent_target_count INTEGER,
+    assisted_turns INTEGER,
+    outside_plan_reuse_count INTEGER,
+    cross_session_wins INTEGER,
     FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
 );
 ```
+
+New writes explicitly set `scoring_version = 2`. The default preserves legacy rows as version 1 with five unknown breakdowns. Keep legacy counts as recorded. Do not infer verified wins from them or regrade transcripts. Readers, including the audit CLI, distinguish unknown from measured zero and decode unavailable floor share as `null`. Store counts here, not another transcript.
 
 ### 4.2 Episode JSON schema (`app/src/main/assets/episodes/zh-CN/*.json`)
 
@@ -141,17 +153,23 @@ Ship 10 hand-authored A0-A1 Mandarin survival episodes (plus 2 starter episodes 
     "type": "MENU_CARD",
     "title": "Lin's Cafe",
     "items": [
-      { "id": "coffee", "script": "咖啡", "phonetic": "kāfēi", "glossEn": "Coffee", "glossFr": "Cafe", "price": "¥28", "available": true },
-      { "id": "tea", "script": "茶", "phonetic": "chá", "glossEn": "Tea", "glossFr": "The", "price": "¥22", "available": true }
+      { "id": "coffee", "script": "咖啡", "phonetic": "kāfēi", "glossEn": "Coffee", "glossFr": "Cafe", "detail": "¥28", "available": true },
+      { "id": "tea", "script": "茶", "phonetic": "chá", "glossEn": "Tea", "glossFr": "The", "detail": "¥22", "available": true }
     ]
   },
   "frictionEvent": {
     "triggerAfterR1Count": 2,
+    "bannerText": "Iced coffee only",
     "propMutation": { "itemId": "coffee", "badge": "ICED ONLY", "available": true },
     "verbalCue": "Lin realizes the espresso machine hot-water tap is broken and only iced coffee is ready right now; she explains this naturally out loud so the learner must negotiate or refuse."
   }
 }
 ```
+
+A saved attempt counts toward practice through the session and `practice_days`. Only a completed checkpoint calls `recordEpisodeCompleted`. Keep all episodes selectable.
+
+- With a twist, trigger `FrictionEvent` once after `triggerAfterR1Count` distinct episode targets clear R1 independently. Defer while the learner needs help. Update the prop and verbal cue together. Require a subsequent learner turn for completion. Sending the cue alone proves neither completion nor resolution of the scene.
+- Without a twist, require independent retrieval of at least half the episode targets, rounded up. Repeating one phrase cannot satisfy a two-target requirement. Neither checkpoint establishes mastery.
 
 ### 4.3 Word-level Mandarin lexicon and sandhi engine
 
@@ -166,39 +184,71 @@ A naive character-by-character Pinyin map misreads polyphones (`还` = `hái` vs
 
 ### 4.4 Deterministic `PedagogicalDirector` FSM and local-first Turn Auditor
 
-- **Two-phase Quiet Stage Manager lifecycle:**
-  - **Observation (`observeUserTurn` on `VoiceActivity(false)`):** Deterministically credits all matching unlocked phrases in the utterance, logs onset latency, updates FSRS-5 state (marking primed echoes as `Hard` without rewinding the scene), buffers isolated PCM clips, and queues async Tier 2 blind audio audits. Emits zero `[DIRECTOR]` directives.
-  - **Sparse In-Phase Steering (`onTutorTurnComplete` on `TurnComplete`):** After observing both the learner's turn and the tutor's reply, stays silent by default and emits a soft, scene-subordinate stage note only on real macro transitions (next new-item unlock, episode friction twist once target items are unlocked, unaddressed omission/L1 slip, circuit-breaker rotation, or a single capped callback for a genuinely quiet item). Episode calls stay focused on their own target cast rather than pulling unrelated off-theme due reviews.
-- **Hard working-memory governor:**
-  - Max **3 to 4** new chunks per 5-minute Mandarin/Japanese call (4 to 6 for Spanish), each `<= 2.0 s` spoken.
-  - Minimum **45 seconds** between introducing item `N` and item `N+1`.
-  - Per-item in-call states: `T0_MOTOR_ECHO` (not counted as retrieval) -> `R1_DELAYED` (20-35 s, >= 1 intervening turn) -> `R2_RECOMBINED` (90-150 s) -> `R3_COLD_EXIT` (240-300 s cold roleplay).
-  - Target turn ratio: **>= 3:1 retrieval-to-intro** (`<= 20%` intros, `>= 60%` retrieval/combinatorial).
-  - Every 4th or 5th session triggers a **0-new-item Fluency Episode** built strictly from `CONSOLIDATING` and `GRADUATED` items.
-- **Two-tier free-tier-safe Turn Auditor:**
-  1. **Tier 1 (Local deterministic check, 0 ms, 0 API calls):** Normalizes `inputAudioTranscription` through the Mandarin lexicon/Pinyin normalizer and checks for:
-     - Exact target match (`你还好吗` present -> pass, log onset latency to FSRS).
-     - Exact omission/substitution (`你好吗` when `你还好吗` expected -> immediate `[DIRECTOR]` prompt directive!).
-     - L1 slip on a known item (English/French token matching a known item's gloss -> immediate `[DIRECTOR]` elicitation directive!).
-  2. **Tier 2 (`gemini-flash-lite-latest` async check, ~900 ms):** Invoked **only** when Tier 1 is inconclusive on an active target turn (roughly 2 to 4 calls per 5-minute session, staying comfortably inside AI Studio free-tier limits).
-- **Corrective feedback invariants:**
-  - Max 1 error per turn. Priority: active target omission > L1 slip on known item > meaning-breaking tone error > non-target grammar.
-  - Prompt-first (`d = 0.83`) on active targets and known L1 slips; **2-retry anxiety circuit breaker** downgrades to a warm recast on attempt 3 and advances the scene.
-  - Sycophancy denylist in Voice Actor prompt (forbids `"Perfect!"`, `"Spot on!"`, `"Amazing!"`, `"Splendid!"`; confirms via in-scene action or crisp 2-word task check).
-- **L1-to-L2 Tapering Schedule (bound to verified `GRADUATED` cold-recall count):**
+#### Turn evidence and steering
+
+`VoiceSessionController` serializes Director observations, hints, audit verdicts and session end independently of capture. Finalize learner speech once per call token and transcript entry, whether `VoiceActivity(false)` or the first tutor transcript arrives first. Bind the actual preceding tutor output, active target, hints, onset and attempt timestamp to that entry. Never substitute an older tutor transcript for missing or interrupted context.
+
+`observeUserTurn` emits no directives. `onTutorTurnComplete` observes each completed tutor turn, including the opening. With `canSteer = false`, observe only. Otherwise send at most one silent note at an idle server `TurnComplete`, never during learner speech or generation. Suppress duplicate notes and retain pending corrections. A note after tutor turn N can influence tutor turn N+1. Only that next tutor output can establish whether the intended question was asked or the answer supplied. Do not judge the learner immediately following N against the new note. An ignored cue is not a failed answer. Unreliable tutor context cannot verify independence.
+
+- Tier 1 uses `TargetTurnMatcher` and `MandarinPhoneticsEngine` to match complete normalized syllables. Resolve overlaps longest first, with the active target winning ties. Keep distinct non-overlapping chunks. One learner turn can advance several eligible items once each but adds at most one planned retrieval turn.
+- Kickoff, silent notes, silence, help and quoted translation questions neither test nor advance an item. T0 motor echoes, tutor-supplied answers, Peek, Whisper Hint and guided repairs are assisted practice for the affected attempt, not independent retrieval. Preserve evidence for other items.
+- Use episode targets for episode progress and the planned set in free practice. Schedule independent reuse of known skills outside the plan separately. For example, `我要` and `一杯` in a coffee order can each earn scheduling credit without advancing the subway episode or triggering rain.
+- Tier 2 runs asynchronously only on ambiguous active turns. Keep the 16 kHz audio prompt blind to the expected answer. Apply the verdict once to the original evidence and time, never to a later success. Do not inject a stale correction. Empty audio, timeout or unresolved work at hang-up is unverified.
+- Prompt for one confirmed issue per turn, active omission before a known English/French slip. Attribute a slip only to the slipped item. After two failed retries, model once and pivot to familiar material. Never interrupt a sentence.
+
+#### Accessible Stage 0 turns
+
+Answer help first, respond in character, then offer one achievable speaking task. Use one familiar reaction and a short question. Keep normal turns within ten bridge-language words. During repair, a brief English or French explanation can replace a forced Mandarin opening. Confirm through the scene, without empty praise. Cue the intent without giving the answer: for `为什么`, say something surprising and invite the learner to ask why.
+
+Build vocabulary from practiced items at call start, confirmed introductions and complete backchannels. Keep locked phrases out of examples, memory and prop descriptions. Use the bridge gloss for unfamiliar props. A requested translation does not enroll a new target. For each completed Mandarin turn, match known phrases first, then segment unmatched runs. Knowing a phrase does not establish knowledge of its individual characters. Report covered and total Hanzi, unknown phrases, answer exposure and possible same-clause glosses. Neither a possible gloss nor Mandarin presence establishes comprehension. Prioritize unresolved help over new content, the twist and callbacks. Clear the repair after a simpler response.
+
+#### Pacing and progression
+
+Keep the five-minute budget at 3 to 4 new Mandarin/Japanese chunks or 4 to 6 Spanish chunks, each at most 2 s spoken. A fluency call introduces none. Count only the first tutor presentation of an unlocked item. Allow one pending introduction, retry an ignored cue once at a later eligible boundary, then defer. Space confirmed introductions by at least 45 s on every path, including circuit-breaker rotation. Prioritize overdue practice over adding content.
+
+| Stage | Eligibility and target window |
+| --- | --- |
+| `T0_MOTOR_ECHO` | Initial reproduction is assisted practice. |
+| `R1_DELAYED` | Target 20 to 35 s after confirmed introduction, with an intervening exchange. Reviews may start at R1 immediately. |
+| `R2_RECOMBINED` | After R1, target 90 to 150 s with another known chunk. |
+| `R3_COLD_EXIT` | After R2, target the closing roleplay at 240 to 300 s of a five-minute call. |
+
+Use the earliest eligible idle boundary. Log missed windows, accept late attempts without skipping prerequisites and leave unfinished stages unfinished. Cap callbacks. Moving on from a stalled echo earns no recall. After three completed exchanges below 40% learner share, fold a request to combine known chunks into the next eligible note, at most once per three exchanges. Never shorten beginner thinking time or push for longer speech after a help request.
+
+- **L1-to-L2 tapering targets by `GRADUATED` count, not calendar days:**
   - Stage 0 (0-30 items): 35-45% tutor L2
   - Stage 1 (31-120 items): 55-70% tutor L2
   - Stage 2 (121-350 items): 75-85% tutor L2 (sandwich glossing)
-  - Stage 3 (351-900 items): 90-95% tutor L2 (ACTFL target)
+  - Stage 3 (351-899 items): 90-95% tutor L2 (ACTFL target)
   - Stage 4 (900+ items): 98-100% tutor L2
-- **Spoken FSRS-5 grading & graduation:**
-  - `Again (1)`: failed recall or supplied by tutor
-  - `Hard (2)`: recalled after hint/prompt or onset `> 3.0 s`
-  - `Good (3)`: cold unassisted recall `<= 3.0 s`
-  - `Easy (4)`: spontaneous unprompted reuse in a novel sentence
-  - **Graduation rule:** Requires **2 cross-session cold spoken recalls** (Day 1 >= 16 h later + Day 3-4) at Desired Retention `0.88`.
+
+#### Spoken FSRS-5 grading
+
+Grade each attempted skill once per call. Leave unattempted skills unchanged. For reviews, only the first genuine test before answer exposure can earn a cross-session win. A later repair can improve practice but cannot replace that first test. For new material use the latest eligible delayed attempt. Use the graded attempt's own assistance and onset, never the fastest onset from another turn.
+
+| Grade | Evidence |
+| --- | --- |
+| `AGAIN` | Confirmed failed recall. |
+| `HARD` | Correct with assistance, onset over 3,000 ms or unknown onset. Slow and unknown timing are distinct in diagnostics. Independent production can still count for practice. |
+| `GOOD` | Correct, independent and reliably timed at 1 to 3,000 ms inclusive. |
+| `EASY` | Genuinely spontaneous, unassisted reuse with reliable onset at 1 to 2,000 ms inclusive. |
+
+`SpokenFsrsScheduler` owns cold-win and cross-session eligibility. Only `GOOD` and `EASY` qualify as cold wins. Count each skill at most once per call. For cross-session credit require a prior review at least 16 hours before the attempt, not before hang-up or audit completion. Graduation requires two qualifying cross-session wins. Desired retention is `0.88`. Reserve "24h+" for intervals actually measured at 24 hours or more.
 
 ### 4.5 Android daily-driver audio resilience
+
+Keep these timing boundaries separate. Use monotonic intervals and wall time for persisted timestamps.
+
+| Measure | Boundaries and use |
+| --- | --- |
+| Server onset | Tutor `TurnComplete` to learner `VoiceActivity(true)`. This remains the grading interval. Zero or missing onset is unknown. |
+| Server speech estimates | Learner `VoiceActivity(true)` to `VoiceActivity(false)` and first tutor `AudioChunk` to server completion or interruption. Generation ending does not mean playback drained. |
+| Local speech estimates | `AdaptiveSilenceGate.voicedMs` excludes pre-roll and hangover. `AudioPlaybackPort.timingSnapshot(): PlaybackTiming` supplies `renderedMs`, `lastDrainNanos` and `reliable`. Count rendered frames, excluding flushed audio. |
+| Local onset | Compare `lastDrainNanos` to `AdaptiveSilenceGate.lastSpeechStartNanos` on the `System.nanoTime()` clock. Shadow comparison only, pending evaluation on speaker and Bluetooth. |
+
+For persisted floor share and practice seconds, prefer local speech estimates when both are available and reliable throughout the call. Otherwise use the server estimates for the entire call and report the fallback. Never mix or sum the two sources.
+
+Exclude unreliable onsets, including overlap, undrained playback, mute, focus loss, reconnects, disabled gating and missing boundaries. Never substitute local onset for a missing server interval or use drain to steer. No logging, I/O or new per-frame allocation on capture.
 
 - **Phone call / audio focus interruptions:** Implement `OnAudioFocusChangeListener` in [AudioSessionCoordinator.kt](../../app/src/main/java/com/lix/app/audio/AudioSessionCoordinator.kt) so `AUDIOFOCUS_LOSS_TRANSIENT` (incoming phone call) cleanly mutes capture, sends `audioStreamEnd`, and pauses playback instead of fighting the dialer, resuming cleanly on `AUDIOFOCUS_GAIN`.
 - **Mid-call Bluetooth hot-swap:** Register an `AudioDeviceCallback` on `AudioManager` so connecting or disconnecting earbuds mid-walk automatically re-routes `setCommunicationDevice` without dropping the WebSocket call.
@@ -206,17 +256,27 @@ A naive character-by-character Pinyin map misreads polyphones (`还` = `hái` vs
 
 ### 4.6 Automated call quality scorecard
 
-Computed deterministically in Kotlin on `endSession()`, saved to `session_scorecards`, and inspectable both on the post-call summary screen and via a tiny host CLI script (`scripts/audit_last_call.py`):
-- New items introduced (target: `<= 4`)
-- Retrieval-to-intro ratio (target: `>= 3.0`)
-- Learner floor share (target: `>= 40%`)
-- Auditor catches vs missed errors
-- Verified 24h+ cold recalls passed
-- Technical telemetry: `Choreographer` drops, `AudioTrack` underruns, startup latency, median turn finalization ms.
+Freeze `FinishedDirectorReport` before the Director can serve another call. Do not wait for network work at hang-up. Save off the UI thread after obtaining the session ID. Keep the HUD, debrief, history, practice days and audit consistent with the Director's evidence.
+
+- Start `retrievalTurns` at zero. Divide independent planned retrieval turns by confirmed introductions only when `introTurns > 0`. Target at least 3:1 then. Otherwise `retrievalToIntroRatio` is `null`: show a review count or no introductions. Distinguish scheduled, observed and unconfirmed introductions in diagnostics.
+- Report planned targets, distinct independent targets, assisted turns, distinct outside-plan reuse and cross-session wins separately. Auditor catches do not measure missed errors. Use the same graded attempts for practice-day credit.
+- `userFloorShare` is learner speech divided by combined learner and tutor speech, targeting at least 40%. With no measured speech return `null`. Practice-day spoken seconds come from `learnerSpeechMs`, not elapsed call duration. Use `episodeCompleted` for the checkpoint in section 4.2.
+
+`scripts/audit_last_call.py` joins the saved session ID to `LixCall` markers (`start call=TOKEN`, `end call=TOKEN`, `saved call=TOKEN session=ID`). Scope Director, audio and transport events by process and live interval. Use Kotlin's `[coverage]` counts at speech time, not vocabulary reconstructed later. Inspect skipped frames, playback underruns and dropped frames. Keep post-call `ReplayFix` events separate by `session=ID`. Missing logs are unavailable, not zero. Log identifiers, classifications, counts and timing only, never secrets, transcript copies or raw audio.
+
+### 4.7 Replay & Fix
+
+Use one comparison path for initial and retry recordings. Compare only isolated, comparable speech. Keep omitted-syllable clips playable with `contourComparable = false`. Pair the latest recording with its reference even if the retry arrives first. Clear stale results when the latest clip cannot be scored.
+
+SwiftF0 contours use octave filtering and symmetric Chao 1 to 5 normalization. Keep reference voices separate. Compare shape with mean-centered DTW and report height only with usable calibration on both sides. Retain the 0.65 shape and 0.90 absolute register thresholds as comparison baselines. Record calibration source, usable clip counts, voiced frames, span-floor use and abstention reasons. Unknown `registerShift` is `null`, never zero.
+
+A null comparison means insufficient evidence. `ToneOutcome` distinguishes `SHAPE_MISMATCH`, `SHAPE_ONLY` when height is unknown, `HEIGHT_DIFFERENCE` with close shape, and `AGREEMENT`. `isGoodMatch` means reliable shape agreement. Height is advisory. Give one text cue at a time with accessible playback, retry and skip controls. Whole-phrase alignment cannot establish syllable-level pronunciation accuracy. Count a measurable shape mismatch followed by a reliable match once per session and item. Replay never changes FSRS.
 
 ---
 
-## 5. Three-milestone build roadmap
+## 5. Historical three-milestone build roadmap
+
+These were the original requirements and exit gates, not measured outcomes. SQLite v3, the 24h+ milestone and the original pitch overlay goal below do not override the current schema, 16-hour eligibility rule or advisory pitch contract in section 4.
 
 ### Milestone 1: Director v1 + SQLite v3 Skill Graph + Progressive Script UI + Audio Resilience
 1. SQLite v3 migration (`skill_items`, `episode_progress`, `practice_days`, `session_scorecards`) + Spoken FSRS-5 scheduler.

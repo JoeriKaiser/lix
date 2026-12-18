@@ -60,6 +60,51 @@ class TurnRecordingRingBufferTest {
     }
 
     @Test
+    fun `a missing syllable stays listenable without comparing the shorter utterance`() {
+        val ring = TurnRecordingRingBuffer()
+        val omission = fakeClip("ni_hai_hao_ma", entryId = 1L, pcmSize = 8_000).copy(
+            userTranscript = "你好吗",
+            targetScript = "你还好吗",
+            contourComparable = false,
+        )
+        ring.record(omission)
+        ring.record(fakeClip(omission.itemId, entryId = 2L, tagByte = 2))
+        ring.record(fakeClip("other", onsetMs = 3_100, entryId = 3L))
+        ring.markTurnAsError(1L, omission.itemId)
+
+        val items = ring.selectReplayFixItems()
+        assertEquals(omission.itemId, items.first().itemId)
+        assertTrue(items.first().userPcm16k.contentEquals(omission.pcm16kBytes))
+        assertFalse(items.first().contourComparable)
+        assertTrue(items.last().contourComparable)
+    }
+
+    @Test
+    fun `an audit cannot flag a different item in the same turn`() {
+        val ring = TurnRecordingRingBuffer()
+        ring.record(fakeClip("first", entryId = 7L))
+        ring.record(fakeClip("second", entryId = 7L))
+
+        ring.markTurnAsError(7L, "first")
+
+        val clips = ring.snapshot()
+        assertTrue(clips.first().hadErrorOrRetry)
+        assertFalse(clips.last().hadErrorOrRetry)
+    }
+
+    @Test
+    fun `unbound and evicted audit turns cannot mark a newer recording as a slip`() {
+        val ring = TurnRecordingRingBuffer(capacity = 1)
+        ring.record(fakeClip("why", entryId = 1L))
+        ring.record(fakeClip("why", entryId = 2L))
+
+        ring.markTurnAsError(1L, "why")
+        ring.markTurnAsError(null, "why")
+
+        assertEquals("Tone contour check", ring.selectReplayFixItems().single().reasonLabel)
+    }
+
+    @Test
     fun `markTurnAsError targets exact turnEntryId and clean turns break ties by recency`() {
         val ring = TurnRecordingRingBuffer(capacity = 6)
         ring.record(fakeClip(id = "item_a", onsetMs = 1_500, entryId = 10L, tagByte = 1))

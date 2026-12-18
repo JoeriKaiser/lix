@@ -114,19 +114,29 @@ data class SkillItem(
     }
 }
 
+/**
+ * Version 1 preserves historical counts as recorded. It has no evidence breakdown.
+ * A null floor share or breakdown count is unknown, not a measured zero.
+ */
 data class SessionScorecard(
     val sessionId: Long = 0L,
     val newItemsCount: Int = 0,
     val maxNewItemsBudget: Int = 4,
     val retrievalTurns: Int = 0,
     val introTurns: Int = 0,
-    val userFloorShare: Float = 0f,
+    val userFloorShare: Float? = null,
     val auditorCatches: Int = 0,
     val coldRecallsPassed: Int = 0,
     val avgOnsetMs: Int = 0,
+    val scoringVersion: Int = 2,
+    val plannedTargetCount: Int? = null,
+    val independentTargetCount: Int? = null,
+    val assistedTurns: Int? = null,
+    val outsidePlanReuseCount: Int? = null,
+    val crossSessionWins: Int? = null,
 ) {
-    val retrievalToIntroRatio: Float
-        get() = if (introTurns <= 0) retrievalTurns.toFloat() else retrievalTurns.toFloat() / introTurns.toFloat()
+    val retrievalToIntroRatio: Float?
+        get() = if (introTurns > 0) retrievalTurns.toFloat() / introTurns else null
 }
 
 enum class InCallItemStage {

@@ -3,8 +3,9 @@ package com.lix.app.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,19 +15,21 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -37,23 +40,23 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lix.app.domain.model.ReplayFixItem
 import com.lix.app.domain.model.ToneComparisonResult
+import com.lix.app.domain.model.ToneOutcome
 import com.lix.app.ui.theme.LixColors
 
-private val RecordingOnContainer = Color(0xFFFECACA)
 private val StopButtonContainer = Color(0xFF991B1B)
 
-/**
- * Lean 30-second post-call Replay & Fix card comparing the learner's recorded 16 kHz turn against
- * a cached native reference WAV with a Chao 1-5 pitch contour overlay and one-tap repair retry.
- */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ReplayFixCard(
     item: ReplayFixItem,
@@ -62,17 +65,10 @@ fun ReplayFixCard(
     onToggleRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val isGood = item.comparison?.isGoodMatch == true
-    val badgeColor = when {
-        isGood -> LixColors.Jade
-        item.isRecordingRetry -> RecordingOnContainer
-        else -> LixColors.Amber
-    }
-    val badgeBg = when {
-        isGood -> LixColors.JadeContainer
-        item.isRecordingRetry -> LixColors.VermilionContainer
-        else -> LixColors.AmberContainer
-    }
+    var movedOn by rememberSaveable(item.itemId) { mutableStateOf(false) }
+    val recording = item.isRecordingRetry
+    val nativeReady = !item.isLoadingNative && item.nativeError.isBlank() && item.nativeWavBytes?.isNotEmpty() == true
+    val userReady = item.userPcm16k.isNotEmpty()
 
     Surface(
         color = LixColors.Surface,
@@ -89,19 +85,17 @@ fun ReplayFixCard(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = "${item.sandhiPhonetic}  ${item.targetScript}",
                         style = MaterialTheme.typography.titleMedium,
                         color = LixColors.TextPrimary,
+                        modifier = Modifier.semantics { heading() },
                     )
                     Text(
                         text = item.gloss,
@@ -109,140 +103,158 @@ fun ReplayFixCard(
                         color = LixColors.TextSecondary,
                     )
                 }
-                Spacer(modifier = Modifier.width(8.dp))
-                Surface(
-                    color = badgeBg,
-                    shape = RoundedCornerShape(8.dp),
-                ) {
+                if (!movedOn) {
                     Text(
-                        text = if (item.isRecordingRetry) "Recording..." else item.reasonLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = badgeColor,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        text = when {
+                            recording -> "Recording"
+                            item.hasRetried -> "Latest retry"
+                            !item.contourComparable -> "Listen only"
+                            else -> "Call recording"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (recording) MaterialTheme.colorScheme.onErrorContainer else LixColors.TextSecondary,
+                        modifier = Modifier.padding(start = 8.dp, top = 4.dp),
                     )
                 }
             }
 
-            when {
-                item.isLoadingNative -> {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.padding(vertical = 8.dp),
-                    ) {
-                        CircularProgressIndicator(
-                            color = LixColors.Jade,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = "Loading native reference and pitch contour...",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = LixColors.TextSecondary,
-                        )
-                    }
-                }
-
-                item.comparison != null -> {
-                    PitchContourOverlay(
-                        comparison = item.comparison,
-                        nativeVoiceName = item.nativeVoiceName,
-                    )
-                }
-
-                item.nativeError.isNotBlank() -> {
-                    Text(
-                        text = item.nativeError,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = LixColors.TextSecondary,
-                    )
-                }
-
-                item.nativeWavBytes != null -> {
-                    Text(
-                        text = "Audio ready. Tap Try once and speak clearly to plot your pitch curve.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = LixColors.TextSecondary,
-                    )
-                }
-            }
-
-            if (item.orthographyNote.isNotBlank()) {
-                Text(
-                    text = item.orthographyNote,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = LixColors.Amber,
+            if (movedOn) {
+                ReplayActionChip(
+                    label = "Review again",
+                    tint = LixColors.TextPrimary,
+                    containerColor = LixColors.SurfaceElevated,
+                    enabled = true,
+                    accessibilityLabel = "Review again: ${item.targetScript}",
+                    onClick = { movedOn = false },
                 )
+                return@Column
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     ReplayActionChip(
-                        label = "Yours",
+                        label = "Play yours",
                         icon = Icons.Rounded.GraphicEq,
                         tint = LixColors.TextPrimary,
                         containerColor = LixColors.SurfaceElevated,
-                        enabled = !item.isRecordingRetry,
-                        accessibilityLabel = "Play your recording of ${item.targetScript}",
+                        enabled = userReady && !recording,
+                        accessibilityLabel = "Play yours: ${item.targetScript}",
                         onClick = onPlayUser,
                         modifier = Modifier.weight(1f),
                     )
                     ReplayActionChip(
-                        label = "Native",
+                        label = "Play native",
                         icon = Icons.AutoMirrored.Rounded.VolumeUp,
                         tint = LixColors.Jade,
                         containerColor = LixColors.JadeContainer,
-                        enabled = item.nativeWavBytes != null && !item.isRecordingRetry,
+                        enabled = nativeReady && !recording,
                         accessibilityLabel = "Play native reference for ${item.targetScript}",
                         onClick = { onPlayNative(false) },
                         modifier = Modifier.weight(1f),
                     )
-                    Surface(
+                    ReplayActionChip(
+                        label = "Play at 0.75x",
+                        tint = LixColors.Jade,
+                        containerColor = LixColors.SurfaceElevated,
+                        enabled = nativeReady && !recording,
+                        accessibilityLabel = "Play at 0.75x: native reference for ${item.targetScript}",
                         onClick = { onPlayNative(true) },
-                        enabled = item.nativeWavBytes != null && !item.isRecordingRetry,
-                        color = LixColors.SurfaceElevated,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .widthIn(min = 56.dp)
-                            .heightIn(min = 48.dp)
-                            .semantics {
-                                contentDescription = "Play native reference for ${item.targetScript} at 0.75x speed"
-                            },
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.padding(horizontal = 12.dp),
-                        ) {
-                            Text(
-                                text = "0.75x",
-                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                maxLines = 1,
-                                color = if (item.nativeWavBytes != null && !item.isRecordingRetry) {
-                                    LixColors.Jade
-                                } else {
-                                    LixColors.TextSecondary.copy(alpha = 0.45f)
-                                },
-                            )
-                        }
-                    }
+                    )
                 }
 
-                ReplayActionChip(
-                    label = if (item.isRecordingRetry) "Stop recording" else "Try once",
-                    icon = if (item.isRecordingRetry) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                    tint = if (item.isRecordingRetry) Color.White else LixColors.Amber,
-                    containerColor = if (item.isRecordingRetry) StopButtonContainer else LixColors.AmberContainer,
-                    enabled = true,
-                    accessibilityLabel = if (item.isRecordingRetry) {
-                        "Stop retry recording for ${item.targetScript}"
-                    } else {
-                        "Record one isolated retry of ${item.targetScript}"
-                    },
-                    onClick = onToggleRetry,
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ReplayActionChip(
+                        label = if (recording) "Stop recording" else "Record retry",
+                        icon = if (recording) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                        tint = if (recording) Color.White else LixColors.Amber,
+                        containerColor = if (recording) StopButtonContainer else LixColors.AmberContainer,
+                        enabled = true,
+                        accessibilityLabel = if (recording) {
+                            "Stop recording ${item.targetScript}"
+                        } else {
+                            "Record retry for ${item.targetScript}"
+                        },
+                        onClick = onToggleRetry,
+                        modifier = Modifier.weight(1f),
+                    )
+                    ReplayActionChip(
+                        label = "Move on",
+                        tint = LixColors.TextPrimary,
+                        containerColor = LixColors.SurfaceElevated,
+                        enabled = !recording,
+                        accessibilityLabel = "Move on from ${item.targetScript}",
+                        onClick = { movedOn = true },
+                    )
+                }
+            }
+
+            ReplayFeedback(item, nativeReady, userReady)
+        }
+    }
+}
+
+@Composable
+private fun ReplayFeedback(item: ReplayFixItem, nativeReady: Boolean, userReady: Boolean) {
+    // Capture can begin while the previous result is still in the card model.
+    val canShowComparison = !item.isRecordingRetry && !item.isAnalyzingPitch &&
+        item.contourComparable && nativeReady && userReady
+    val comparison = item.comparison.takeIf { canShowComparison }
+    val nativeStatus = when {
+        item.isRecordingRetry || nativeReady -> null
+        item.isLoadingNative -> "Loading native audio…"
+        else -> item.nativeError.ifBlank { "Native audio is unavailable." }
+    }
+    val feedback = when {
+        item.isRecordingRetry -> "Say just this phrase."
+        item.isAnalyzingPitch -> nativeStatus ?: "Comparing pitch…"
+        !item.contourComparable -> if (nativeReady) {
+            "Part of the phrase is missing, so there's no pitch comparison. Listen for the full phrase."
+        } else {
+            "Part of the phrase is missing, so there's no pitch comparison. Try recording the full phrase."
+        }
+        !userReady -> "No recording to compare. Try recording the phrase again."
+        nativeStatus != null -> nativeStatus
+        else -> when (comparison?.outcome) {
+            null -> "Not enough clear speech to compare pitch. Try recording just this phrase."
+            ToneOutcome.SHAPE_MISMATCH -> "The pitch shapes differ. ${comparison.diagnosis}"
+            ToneOutcome.SHAPE_ONLY -> "The pitch shapes are close. Pitch height is uncertain."
+            ToneOutcome.HEIGHT_DIFFERENCE -> "The pitch shapes are close, but the heights differ. ${comparison.diagnosis}"
+            ToneOutcome.AGREEMENT -> "Pitch shape and relative height are both close to the reference."
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = feedback,
+            style = MaterialTheme.typography.bodyMedium,
+            color = LixColors.TextPrimary,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        )
+        if (nativeStatus != null && feedback != nativeStatus) {
+            Text(
+                text = nativeStatus,
+                style = MaterialTheme.typography.bodySmall,
+                color = LixColors.TextSecondary,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+        if (comparison != null) {
+            PitchContourOverlay(comparison, item.nativeVoiceName)
+            if (item.orthographyNote.isNotBlank() &&
+                (comparison.outcome == ToneOutcome.AGREEMENT || comparison.outcome == ToneOutcome.SHAPE_ONLY)
+            ) {
+                Text(
+                    text = item.orthographyNote,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = LixColors.Amber,
                 )
             }
         }
@@ -254,8 +266,7 @@ private fun PitchContourOverlay(
     comparison: ToneComparisonResult,
     nativeVoiceName: String,
 ) {
-    val userColor = if (comparison.isGoodMatch) LixColors.Jade else LixColors.Amber
-
+    val hasRelativeHeight = comparison.registerShift != null
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Surface(
             color = LixColors.Background.copy(alpha = 0.7f),
@@ -263,9 +274,7 @@ private fun PitchContourOverlay(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(104.dp)
-                .clearAndSetSemantics {
-                    contentDescription = "Pitch contour comparison: ${comparison.diagnosis}"
-                },
+                .clearAndSetSemantics {},
         ) {
             Row(
                 modifier = Modifier
@@ -273,15 +282,14 @@ private fun PitchContourOverlay(
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(
-                    modifier = Modifier.padding(end = 6.dp),
-                    verticalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text("5", style = MaterialTheme.typography.labelSmall, color = LixColors.TextSecondary)
-                    Spacer(modifier = Modifier.weight(1f))
-                    Text("3", style = MaterialTheme.typography.labelSmall, color = LixColors.TextSecondary)
-                    Spacer(modifier = Modifier.weight(1f))
-                    Text("1", style = MaterialTheme.typography.labelSmall, color = LixColors.TextSecondary)
+                if (hasRelativeHeight) {
+                    Column(modifier = Modifier.padding(end = 6.dp)) {
+                        Text("5", style = MaterialTheme.typography.labelSmall, color = LixColors.TextSecondary)
+                        Spacer(modifier = Modifier.weight(1f))
+                        Text("3", style = MaterialTheme.typography.labelSmall, color = LixColors.TextSecondary)
+                        Spacer(modifier = Modifier.weight(1f))
+                        Text("1", style = MaterialTheme.typography.labelSmall, color = LixColors.TextSecondary)
+                    }
                 }
 
                 Canvas(modifier = Modifier.fillMaxSize()) {
@@ -296,8 +304,8 @@ private fun PitchContourOverlay(
                     }
 
                     // Subtle Chao 5 / 3 / 1 reference grid lines.
-                    for (level in listOf(5f, 3f, 1f)) {
-                        val y = yForChao(level)
+                    for (level in 5 downTo 1 step 2) {
+                        val y = yForChao(level.toFloat())
                         drawLine(
                             color = LixColors.Border.copy(alpha = 0.55f),
                             start = Offset(0f, y),
@@ -326,7 +334,7 @@ private fun PitchContourOverlay(
                     val userPath = buildContourPath(comparison.userContour.points, w, ::yForChao)
                     drawPath(
                         path = userPath,
-                        color = userColor,
+                        color = LixColors.TextPrimary,
                         style = Stroke(
                             width = 2.8.dp.toPx(),
                             cap = StrokeCap.Round,
@@ -337,27 +345,16 @@ private fun PitchContourOverlay(
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = comparison.diagnosis,
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.Medium,
-                color = if (comparison.isGoodMatch) LixColors.Jade else LixColors.TextPrimary,
-                modifier = Modifier.weight(1f),
-            )
-            if (nativeVoiceName.isNotBlank()) {
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "Native ($nativeVoiceName) dashed",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = LixColors.TextSecondary,
-                )
-            }
-        }
+        val nativeLabel = if (nativeVoiceName.isBlank()) "Native" else "Native ($nativeVoiceName)"
+        Text(
+            text = if (!hasRelativeHeight) {
+                "Your pitch: solid. $nativeLabel: dashed. The lines show shape only."
+            } else {
+                "Your pitch: solid. $nativeLabel: dashed."
+            },
+            style = MaterialTheme.typography.labelMedium,
+            color = LixColors.TextSecondary,
+        )
     }
 }
 
@@ -380,13 +377,13 @@ private fun buildContourPath(
 @Composable
 private fun ReplayActionChip(
     label: String,
-    icon: ImageVector,
     tint: Color,
     containerColor: Color,
     enabled: Boolean,
     accessibilityLabel: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
 ) {
     Surface(
         onClick = onClick,
@@ -395,26 +392,32 @@ private fun ReplayActionChip(
         shape = RoundedCornerShape(12.dp),
         modifier = modifier
             .heightIn(min = 48.dp)
-            .semantics { contentDescription = accessibilityLabel },
+            .semantics {
+                role = Role.Button
+                contentDescription = accessibilityLabel
+            },
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
-            modifier = Modifier.padding(horizontal = 12.dp),
+            modifier = Modifier
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .clearAndSetSemantics {},
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (enabled) tint else LixColors.TextSecondary.copy(alpha = 0.45f),
-                modifier = Modifier.size(16.dp),
-            )
-            Spacer(modifier = Modifier.width(6.dp))
+            val foreground = if (enabled) tint else LixColors.TextSecondary
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = foreground,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+            }
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
-                color = if (enabled) tint else LixColors.TextSecondary.copy(alpha = 0.45f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                color = foreground,
             )
         }
     }

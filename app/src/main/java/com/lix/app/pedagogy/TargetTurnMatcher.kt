@@ -4,6 +4,7 @@ import com.lix.app.domain.model.BridgeLanguage
 import com.lix.app.domain.model.SkillItem
 import com.lix.app.domain.model.TargetLanguage
 import com.lix.app.phonetics.MandarinPhoneticsEngine
+import java.text.Normalizer
 
 sealed interface Tier1Match {
     data object Exact : Tier1Match
@@ -18,97 +19,183 @@ sealed interface Tier1Match {
 class TargetTurnMatcher(
     private val phonetics: MandarinPhoneticsEngine,
 ) {
+    private data class Match(val item: SkillItem, val start: Int, val end: Int, val length: Int)
+
+    /** Resolve all occurrences before deduplicating so a repeated phrase cannot credit its parts. */
+    fun matchedItems(
+        transcript: String,
+        items: List<SkillItem>,
+        activeItemId: String?,
+        language: TargetLanguage,
+    ): List<SkillItem> {
+        if (items.isEmpty()) return emptyList()
+        val turn = Turn(transcript, language)
+        if (turn.units.isEmpty()) return emptyList()
+        val matches = mutableListOf<Match>()
+        for (item in items) {
+            turn.forEachMatch(item) { start, end, length -> matches.add(Match(item, start, end, length)) }
+        }
+        if (matches.isEmpty()) return emptyList()
+        matches.sortWith(
+            compareByDescending<Match> { it.length }
+                .thenByDescending { it.item.id == activeItemId }
+                .thenBy { it.start },
+        )
+        val occupied = BooleanArray(turn.units.size)
+        val selected = linkedMapOf<String, SkillItem>()
+        for (match in matches) {
+            if ((match.start until match.end).any { occupied[it] }) continue
+            occupied.fill(true, match.start, match.end)
+            selected.putIfAbsent(match.item.id, match.item)
+        }
+        return selected.values.toList()
+    }
+
     fun evaluateTargetMatch(
         transcript: String,
         target: SkillItem,
         language: TargetLanguage,
     ): Tier1Match {
-        if (matchesTarget(transcript, target, language)) return Tier1Match.Exact
-
-        if (language == TargetLanguage.MANDARIN) {
-            val expectedHanzi = phonetics.extractHanziOnly(target.targetScript)
-            val spokenHanzi = phonetics.extractHanziOnly(transcript)
-            if (expectedHanzi.length >= 3 && spokenHanzi.length in (expectedHanzi.length - 1)..expectedHanzi.length) {
-                val missingChars = expectedHanzi.filter { it !in spokenHanzi }
-                val sharedChars = expectedHanzi.count { it in spokenHanzi }
-                if (missingChars.isNotEmpty() && sharedChars >= expectedHanzi.length - 1) {
-                    return Tier1Match.PartialOmission(missingChars)
-                }
-            }
-        }
-        return Tier1Match.Ambiguous
+        val turn = Turn(transcript, language)
+        if (turn.matches(target)) return Tier1Match.Exact
+        val missing = turn.omission(target) ?: return Tier1Match.Ambiguous
+        return Tier1Match.PartialOmission(missing)
     }
 
     fun matchesTarget(
         transcript: String,
         target: SkillItem,
         language: TargetLanguage,
-    ): Boolean {
-        if (language == TargetLanguage.MANDARIN) {
-            val expectedHanzi = phonetics.extractHanziOnly(target.targetScript)
-            val spokenHanzi = phonetics.extractHanziOnly(transcript)
-            if (expectedHanzi.isNotEmpty() && spokenHanzi.contains(expectedHanzi)) return true
+    ): Boolean = Turn(transcript, language).matches(target)
 
-            val expectedPinyin = MandarinPhoneticsEngine.stripToneMarks(target.phonetic)
-                .lowercase().replace(Regex("[^a-z]"), "")
-            val spokenPinyin = phonetics.toTonelessPinyin(transcript).replace(Regex("[^a-z]"), "")
-                .ifEmpty { MandarinPhoneticsEngine.stripToneMarks(transcript).lowercase().replace(Regex("[^a-z]"), "") }
-            if (expectedPinyin.length >= 3 && spokenPinyin.contains(expectedPinyin)) return true
-            return false
-        }
-
-        val normTarget = target.targetScript.lowercase().replace(Regex("[\\p{Punct}\\s]+"), "")
-        val normSpoken = transcript.lowercase().replace(Regex("[\\p{Punct}\\s]+"), "")
-        val normPhonetic = target.phonetic.lowercase().replace(Regex("[\\p{Punct}\\s]+"), "")
-        return (normTarget.isNotEmpty() && normSpoken.contains(normTarget)) ||
-            (normPhonetic.length >= 3 && normSpoken.contains(normPhonetic))
-    }
-
-    /**
-     * Returns true when [transcript] is an isolated utterance of [target] suitable for 1-to-1
-     * pitch contour comparison (never a multi-word sentence or a phrase with an extra syllable
-     * such as "不要辣" against 2-character "不要"). When [allowDroppedSyllable] is true (for
-     * [Tier1Match.PartialOmission]), allows 1 missing Hanzi so dropped-syllable turns stay replayable.
-     */
+    /** An omitted syllable can be replayed, but the shorter clip is not a contour comparison. */
     fun isIsolatedPhraseMatch(
         transcript: String,
         target: SkillItem,
         language: TargetLanguage,
         allowDroppedSyllable: Boolean = false,
     ): Boolean {
-        if (language == TargetLanguage.MANDARIN) {
-            val spoken = phonetics.extractHanziOnly(transcript)
-            val expected = phonetics.extractHanziOnly(target.targetScript)
-            if (spoken.isEmpty() || expected.isEmpty()) return false
-            val minLen = if (allowDroppedSyllable) (expected.length - 1).coerceAtLeast(1) else expected.length
-            return spoken.length in minLen..expected.length
+        val turn = Turn(transcript, language)
+        return turn.matches(target, isolated = true) ||
+            (allowDroppedSyllable && turn.omission(target, isolated = true) != null)
+    }
+
+    private inner class Turn(transcript: String, private val language: TargetLanguage) {
+        val units = if (language == TargetLanguage.MANDARIN) {
+            phonetics.matchingUnits(transcript)
+        } else {
+            words(transcript)
         }
-        val spoken = transcript.lowercase().replace(Regex("[\\p{Punct}\\s]+"), "")
-        val expected = target.targetScript.lowercase().replace(Regex("[\\p{Punct}\\s]+"), "")
-        if (spoken.isEmpty() || expected.isEmpty()) return false
-        val minLen = if (allowDroppedSyllable) (expected.length / 2).coerceAtLeast(1) else (expected.length - 2).coerceAtLeast(1)
-        return spoken.length in minLen..(expected.length + 2)
+        private val hasPinyin = language == TargetLanguage.MANDARIN && units.any(phonetics::isPinyinSyllable)
+
+        fun matches(target: SkillItem, isolated: Boolean = false): Boolean {
+            forEachMatch(target) { start, end, _ ->
+                if (!isolated || (start == 0 && end == units.size)) return true
+            }
+            return false
+        }
+
+        inline fun forEachMatch(target: SkillItem, accept: (Int, Int, Int) -> Unit) {
+            if (target.languageCode != language.code) return
+            if (language == TargetLanguage.MANDARIN) {
+                val script = phonetics.extractHanziOnly(target.targetScript)
+                if (script.isEmpty()) return
+                val reading = readingFor(script, target)
+                for (start in 0..units.size - script.length) {
+                    if (script.indices.all { matchesSyllable(units[start + it], script, reading, it) }) {
+                        accept(start, start + script.length, script.length)
+                    }
+                }
+                return
+            }
+
+            val script = words(target.targetScript)
+            forEachSequence(script, accept)
+            if (target.phonetic.length >= 3 && !target.targetScript.equals(target.phonetic, ignoreCase = true)) {
+                val reading = words(target.phonetic)
+                if (language == TargetLanguage.JAPANESE && reading.all { LATIN_WORD.matches(it) }) {
+                    forEachRomajiMatch(reading.joinToString(""), accept)
+                } else {
+                    forEachSequence(reading, accept)
+                }
+            }
+        }
+
+        private fun words(text: String): List<String> =
+            WORD.findAll(Normalizer.normalize(text.lowercase(), Normalizer.Form.NFC)).map { it.value }.toList()
+
+        private inline fun forEachSequence(expected: List<String>, accept: (Int, Int, Int) -> Unit) {
+            if (expected.isEmpty()) return
+            for (start in 0..units.size - expected.size) {
+                if (expected.indices.all { units[start + it] == expected[it] }) {
+                    accept(start, start + expected.size, expected.size)
+                }
+            }
+        }
+
+        // Romaji may be written with or without spaces. Do not match part of an unrelated word.
+        private inline fun forEachRomajiMatch(expected: String, accept: (Int, Int, Int) -> Unit) {
+            if (expected.length < 3) return
+            for (start in units.indices) {
+                var length = 0
+                for (end in start until units.size) {
+                    val unit = units[end]
+                    if (!expected.startsWith(unit, length)) break
+                    length += unit.length
+                    if (length == expected.length) {
+                        accept(start, end + 1, length)
+                        break
+                    }
+                }
+            }
+        }
+
+        private fun readingFor(script: String, target: SkillItem): List<String> =
+            if (hasPinyin) phonetics.matchingReading(script, target.phonetic) else emptyList()
+
+        // Written Hanzi only match themselves, never a homophone such as 要 and 药.
+        private fun matchesSyllable(unit: String, script: String, reading: List<String>, index: Int): Boolean =
+            unit.singleOrNull() == script[index] || unit == reading.getOrNull(index)
+
+        /** Require one ordered deletion from a complete run, not a substitution or a clipped substring. */
+        fun omission(target: SkillItem, isolated: Boolean = false): String? {
+            if (language != TargetLanguage.MANDARIN || target.languageCode != language.code) return null
+            val script = phonetics.extractHanziOnly(target.targetScript)
+            if (script.length < 3) return null
+            val reading = readingFor(script, target)
+            fun isSyllable(unit: String): Boolean = phonetics.containsHanzi(unit) || phonetics.isPinyinSyllable(unit)
+
+            var start = 0
+            while (start < units.size) {
+                if (!isSyllable(units[start])) {
+                    start++
+                    continue
+                }
+                var end = start + 1
+                while (end < units.size && isSyllable(units[end])) end++
+                if (end - start == script.length - 1 && (!isolated || (start == 0 && end == units.size))) {
+                    var gap = 0
+                    while (start + gap < end && matchesSyllable(units[start + gap], script, reading, gap)) gap++
+                    if ((gap until script.lastIndex).all { matchesSyllable(units[start + it], script, reading, it + 1) }) {
+                        return script[gap].toString()
+                    }
+                }
+                start = end
+            }
+            return null
+        }
     }
 
     fun isMetaOrHelpTurn(
         transcript: String,
         language: TargetLanguage,
     ): Boolean {
-        val lower = transcript.lowercase().trim()
+        val lower = transcript.lowercase().replace('’', '\'').trim()
         if (lower.isEmpty()) return false
-
-        val latinWordCount = LATIN_WORD_REGEX.findAll(lower).count()
-        // Explicit bridge-language help/translation questions (e.g. "What does 欢迎光临 mean?"
-        // or "How do I say 'no'? Thank you.") are meta even when quoting a target-script word
-        // or followed by a polite closing sentence.
-        if (latinWordCount >= 2 && META_HELP_PATTERNS.any { pattern -> lower.contains(pattern) }) {
-            return true
-        }
-        if (language == TargetLanguage.MANDARIN && phonetics.containsHanzi(transcript)) {
-            return false
-        }
-        if (lower.contains('?')) return true
-        return META_HELP_PATTERNS.any { pattern -> lower.contains(pattern) }
+        if (META_HELP.containsMatchIn(lower)) return true
+        if ('?' !in lower && '？' !in lower) return false
+        if (language == TargetLanguage.MANDARIN && phonetics.containsHanzi(lower)) return false
+        return BRIDGE_QUESTION.containsMatchIn(lower)
     }
 
     /**
@@ -122,35 +209,80 @@ class TargetTurnMatcher(
         language: TargetLanguage,
         bridge: BridgeLanguage,
     ): SkillItem? {
-        val lower = transcript.lowercase()
-        for (item in practicedItems.distinctBy { it.id }) {
-            if (matchesTarget(transcript, item, language)) continue
-            val gloss = item.glossFor(bridge).lowercase().trim()
-            val keywords = buildList {
-                add(gloss)
-                if (gloss == "thank you") add("thanks")
-                if (gloss == "sorry") add("excuse me")
-            }
-            for (kw in keywords) {
-                if (kw.length >= 4 && Regex("\\b${Regex.escape(kw)}\\b").containsMatchIn(lower)) {
-                    return item
-                }
-            }
+        if (practicedItems.isEmpty()) return null
+        val lower = bridgeWords(transcript, bridge)
+        val turn = Turn(transcript, language)
+        for (item in practicedItems) {
+            if (item.languageCode != language.code) continue
+            val gloss = bridgeWords(item.glossFor(bridge).trim(), bridge)
+            val slipped = lower.hasKeyword(gloss) ||
+                (gloss == "thank you" && lower.hasKeyword("thanks")) ||
+                (gloss == "sorry" && lower.hasKeyword("excuse me"))
+            if (slipped && !turn.matches(item)) return item
         }
         return null
     }
 
+    private fun bridgeWords(text: String, bridge: BridgeLanguage): String {
+        val lower = text.lowercase().replace('’', '\'')
+        return if (bridge == BridgeLanguage.FRENCH) {
+            Normalizer.normalize(lower, Normalizer.Form.NFD).replace(COMBINING_MARK, "")
+        } else {
+            lower
+        }
+    }
+
+    private fun String.hasKeyword(keyword: String): Boolean {
+        if (keyword.length < 3) return false
+        var start = indexOf(keyword)
+        while (start >= 0) {
+            if (!getOrNull(start - 1).continuesBridgeWord() && !getOrNull(start + keyword.length).continuesBridgeWord()) {
+                return true
+            }
+            start = indexOf(keyword, start + 1)
+        }
+        return false
+    }
+
+    private fun Char?.continuesBridgeWord(): Boolean =
+        this != null && (isDigit() || Character.UnicodeScript.of(code) == Character.UnicodeScript.LATIN)
+
     companion object {
-        private val LATIN_WORD_REGEX = Regex("[a-zA-Z\\u00C0-\\u024F']+")
-        private val META_HELP_PATTERNS = listOf(
+        private val LATIN_WORD = Regex("""[\p{IsLatin}\p{M}]+""")
+        private val WORD = Regex("""[\p{IsLatin}\p{M}]+|[\p{L}\p{N}]""")
+        private val COMBINING_MARK = Regex("""\p{M}+""")
+        private val BRIDGE_QUESTION = Regex("""\b(what|where|why|which|how|can|could|would|did|do|is|are|comment|quoi|quel|quelle|pourquoi)\b""")
+        private val META_HELP = listOf(
             "how do i say",
             "how do you say",
             "how to say",
+            "how do i pronounce",
+            "how do you pronounce",
             "what does",
+            "means what",
             "what is that",
             "comment dit-on",
             "comment on dit",
             "que veut dire",
+            "veut dire quoi",
+            "ça veut dire",
+            "qu'est-ce que ça veut dire",
+            "que signifie",
+            "comment dire",
+            "comment ça se dit",
+            "comment ça se prononce",
+            "c'est quoi",
+            "aide-moi",
+            "tu peux traduire",
+            "je n'ai pas compris",
+            "j'ai pas compris",
+            "je comprends pas",
+            "can you translate",
+            "what's the meaning",
+            "what is the meaning",
+            "what does that mean",
+            "mean in english",
+            "help",
             "no idea",
             "no clue",
             "didn't understand",
@@ -170,7 +302,6 @@ class TargetTurnMatcher(
             "can you repeat",
             "say that again",
             "slower",
-            "help me",
             "remind me",
             "doesn't make sense",
             "does not make sense",
@@ -181,12 +312,12 @@ class TargetTurnMatcher(
             "you already",
             "je ne sais pas",
             "je ne comprends pas",
-            "j'ai pas compris",
             "je ne me souviens",
             "ce n'est pas logique",
             "je viens de",
             "j'ai déjà",
             "répète",
-        )
+            "répéter",
+        ).joinToString("|", prefix = "(?<![a-zà-ÿ])(?:", postfix = ")(?![a-zà-ÿ])").toRegex()
     }
 }

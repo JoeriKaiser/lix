@@ -24,7 +24,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Button
@@ -153,12 +152,9 @@ fun HomeScreen(
         if (state.episodes.isNotEmpty()) {
             item(key = "episodes_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                    Column(
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Text(
                             text = "All episodes",
@@ -167,7 +163,7 @@ fun HomeScreen(
                             modifier = Modifier.semantics { heading() },
                         )
                         Text(
-                            text = "$completedCount of ${state.episodes.size} done",
+                            text = "$completedCount of ${state.episodes.size} completed",
                             style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                             color = LixColors.TextSecondary,
                         )
@@ -224,28 +220,23 @@ private fun NextEpisodeHeroCard(
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = if (completedTimes > 0) "PRACTICE AGAIN · EPISODE $epNum" else "UP NEXT · EPISODE $epNum",
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    color = LixColors.Jade,
-                )
-                Text(
-                    text = "${episode.targetItemIds.size} phrases · $propLabel",
-                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                    color = LixColors.TextSecondary,
-                )
-            }
+            Text(
+                text = if (completedTimes > 0) "Practice again · Episode $epNum" else "Up next · Episode $epNum",
+                style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                color = LixColors.Jade,
+            )
 
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     text = episode.title,
                     style = MaterialTheme.typography.headlineSmall,
                     color = LixColors.TextPrimary,
+                    modifier = Modifier.semantics { heading() },
+                )
+                Text(
+                    text = "${episode.targetItemIds.size} phrases · $propLabel",
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                    color = LixColors.TextSecondary,
                 )
                 Text(
                     text = episode.settingSummary,
@@ -318,7 +309,7 @@ private fun CompactProgressCard(
                 onClick = onClick,
             )
             .semantics {
-                contentDescription = "Memory and history: $activeSkillCount of $totalSkillCount phrases learned, $activeDays active days in the last 28 days"
+                contentDescription = "Memory and history: $activeSkillCount of $totalSkillCount phrases active, $activeDays active days in the last 28 days"
             },
     ) {
         Row(
@@ -447,7 +438,7 @@ private fun EpisodeListRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 62.dp)
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(role = Role.Button, onClickLabel = "Start episode", onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
         Box(
@@ -466,7 +457,7 @@ private fun EpisodeListRow(
             if (completedCount > 0) {
                 Icon(
                     imageVector = Icons.Rounded.Check,
-                    contentDescription = "Completed",
+                    contentDescription = null,
                     tint = LixColors.Jade,
                     modifier = Modifier.size(16.dp),
                 )
@@ -496,22 +487,20 @@ private fun EpisodeListRow(
                 style = MaterialTheme.typography.bodySmall,
                 color = LixColors.TextSecondary,
             )
+            if (completedCount > 0 || isNextUp) {
+                Text(
+                    text = if (completedCount > 0) "Completions: $completedCount" else "Up next",
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                    color = LixColors.Jade,
+                )
+            }
         }
 
         Spacer(modifier = Modifier.width(8.dp))
 
-        if (completedCount > 0) {
-            Text(
-                text = "${completedCount}x",
-                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                color = LixColors.Jade,
-            )
-            Spacer(modifier = Modifier.width(4.dp))
-        }
-
         Icon(
             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-            contentDescription = "Start ${episode.title}",
+            contentDescription = null,
             tint = LixColors.TextSecondary,
             modifier = Modifier.size(18.dp),
         )

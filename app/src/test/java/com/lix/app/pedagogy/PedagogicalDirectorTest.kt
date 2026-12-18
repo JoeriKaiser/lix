@@ -3,9 +3,11 @@ package com.lix.app.pedagogy
 import com.lix.app.data.AssetEpisodeCatalog
 import com.lix.app.data.StarterCurriculum
 import com.lix.app.domain.model.BridgeLanguage
+import com.lix.app.domain.model.EpisodeDefinition
 import com.lix.app.domain.model.InCallItemStage
 import com.lix.app.domain.model.MasteryStage
 import com.lix.app.domain.model.ProficiencyLevel
+import com.lix.app.domain.model.SkillItem
 import com.lix.app.domain.model.TargetLanguage
 import com.lix.app.domain.port.TurnAuditVerdict
 import com.lix.app.phonetics.MandarinPhoneticsEngine
@@ -17,772 +19,444 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
-class PedagogicalDirectorTest {
+internal const val START_MS = 100_000_000L
+internal val mandarin = StarterCurriculum.seedItems().filter { it.languageCode == TargetLanguage.MANDARIN.code }
+private val episodes = AssetEpisodeCatalog.parseEpisodesJson(File("src/main/assets/episodes/zh-CN.json").readText())
+private val phonetics = File("src/main/assets/lexicon/mandarin_pinyin.tsv").bufferedReader().use(MandarinPhoneticsEngine::fromReader)
 
-    private val minimalPhonetics = MandarinPhoneticsEngine(
-        mapOf(
-            "你" to "ni3",
-            "还" to "hai2",
-            "好" to "hao3",
-            "吗" to "ma5",
-            "谢谢" to "xie4 xie5",
-            "我要" to "wo3 yao4",
-            "咖啡" to "ka1 fei1",
-            "一杯" to "yi1 bei1",
-            "茶" to "cha2",
-            "多少" to "duo1 shao5",
-            "钱" to "qian2",
-            "太" to "tai4",
-            "贵" to "gui4",
-            "了" to "le5",
-            "这个" to "zhe4 ge5",
-            "买单" to "mai3 dan1",
-        ),
+internal fun episode(id: String) = episodes.single { it.id == id }
+internal fun skill(phrase: String) = mandarin.single { it.targetScript == phrase }
+internal fun SkillItem.reviewed(lastReview: Long = START_MS - 86_400_000L) = copy(
+    masteryStage = MasteryStage.LEARNING,
+    lastReviewMs = lastReview,
+    dueAtMs = START_MS - 1_000L,
+)
+
+/** Times are offsets from kickoff. A silent note never enters the preceding tutor transcript. */
+internal class DirectorCall(
+    items: List<SkillItem>,
+    episode: EpisodeDefinition? = null,
+    completed: Int = 0,
+    bridge: BridgeLanguage = BridgeLanguage.ENGLISH,
+    language: TargetLanguage = TargetLanguage.MANDARIN,
+    level: ProficiencyLevel = ProficiencyLevel.ZERO,
+) {
+    val events = mutableListOf<String>()
+    val director = PedagogicalDirector(phonetics) { events.add(it) }
+    val plan = director.planSession(language, bridge, level, items, completed, null, START_MS, episode)
+    private var precedingTutor = ""
+    private var entryId = 0L
+
+    fun tutor(at: Long, text: String, canSteer: Boolean = true): TutorTurnSteeringOutcome {
+        precedingTutor = text
+        return director.onTutorTurnComplete(text, START_MS + at, canSteer = canSteer)
+    }
+
+    fun user(
+        at: Long,
+        text: String,
+        onset: Int = 1_100,
+        audio: Boolean = false,
+        reliable: Boolean = true,
+    ) = director.observeUserTurn(
+        userTranscript = text,
+        lastTutorTranscript = precedingTutor,
+        onsetMs = onset,
+        nowMs = START_MS + at,
+        hasTurnAudio = audio,
+        userTranscriptEntryId = ++entryId,
+        tutorContextReliable = reliable,
     )
 
+    fun confirmOmission(turn: UserTurnObservation, at: Long, heard: String): AsyncAuditObservation =
+        director.onAsyncAuditResult(
+            requireNotNull(turn.needsAsyncAudit),
+            TurnAuditVerdict(passed = false, heardTranscript = heard, fromAudio = true),
+            START_MS + at,
+        )
+
+    fun notes(kind: String) = events.filter { it.substringAfter("[steer] emit kind=", "").substringBefore(' ') == kind }
+    fun finish(at: Long) = director.finishSession(sessionId = 1L, nowMs = START_MS + at)
+}
+
+class PedagogicalDirectorTest {
     @Test
-    fun `caps new Mandarin items at 4, catches dropped syllable at TurnComplete, and trips 2-retry anxiety breaker`() {
-        val director = PedagogicalDirector(minimalPhonetics)
-        val checkinItems = StarterCurriculum.seedItems().filter { it.themeId == "zh_checkin" }
-        val t0 = 1_000_000L
-
-        val plan = director.planSession(
-            language = TargetLanguage.MANDARIN,
-            bridgeLanguage = BridgeLanguage.ENGLISH,
-            level = ProficiencyLevel.ZERO,
-            allItems = checkinItems,
-            completedSessionCount = 0,
-            fallbackMemoryBlock = null,
-            nowMs = t0,
-        )
-
-        assertEquals(4, plan.newItems.size)
-        assertEquals("你还好吗", director.currentHud().activeTargetPhrase)
-
-        // Items #2-#4 must stay strictly withheld from the initial system prompt until unlocked.
-        assertTrue(plan.systemInstruction.contains(plan.newItems[0].targetScript))
-        plan.newItems.drop(1).forEach { withheld ->
-            assertFalse(
-                "Withheld item ${withheld.targetScript} should not leak into initial systemInstruction",
-                plan.systemInstruction.contains(withheld.targetScript),
-            )
+    fun `opening confirms only the first of four new items and two failed retries cannot bypass spacing`() {
+        val call = DirectorCall(mandarin.filter { it.themeId == "zh_checkin" } + skill("面条").copy(themeId = "zh_checkin"))
+        assertEquals(4, call.plan.newItems.size)
+        assertEquals(0, call.director.currentHud().introTurns)
+        assertTrue(call.plan.systemInstruction.contains(call.plan.newItems.first().targetScript))
+        call.plan.newItems.drop(1).forEach { withheld ->
+            assertFalse(call.plan.systemInstruction.contains(withheld.targetScript))
         }
-        assertTrue(plan.systemInstruction.contains("PROACTIVE HANDOFF"))
-        assertTrue(plan.systemInstruction.contains("SYCOPHANCY BAN"))
-        assertTrue(plan.systemInstruction.contains("NEVER say goodbye"))
+        val opening = call.tutor(2_000, "Try 你还好吗, are you okay?")
+        assertNull(opening.silentDirective)
+        assertEquals(1, opening.hud.introTurns)
+        assertEquals(InCallItemStage.T0_MOTOR_ECHO, opening.hud.activeTargetStage)
 
-        // Opening TurnComplete before the learner speaks must never emit a directive.
-        assertNull(director.onTutorTurnComplete("Welcome outside the subway!", nowMs = t0 + 2_000L).silentDirective)
+        val miss = call.user(6_000, "你好吗？", audio = true)
+        assertTrue(miss.isOmission)
+        assertFalse(miss.isContourComparable)
+        assertEquals(0, miss.hud.auditorCatches)
+        assertEquals(1, call.confirmOmission(miss, 7_000, "你好吗").hud.auditorCatches)
+        assertNotNull(call.tutor(8_000, "Let's keep going.").silentDirective)
+        assertEquals(1, call.notes("omission").size)
+        call.user(10_000, "好")
+        call.tutor(12_000, "Try 你还好吗 again.")
+        call.confirmOmission(call.user(15_000, "你好吗", audio = true), 16_000, "你好吗")
+        call.tutor(17_000, "One last try: 你还好吗.")
+        assertTrue(call.notes("circuit_breaker").isEmpty())
+        call.confirmOmission(call.user(20_000, "你好吗", audio = true), 21_000, "你好吗")
+        val pivot = call.tutor(22_000, "We'll take a break.")
+        assertNotNull(pivot.silentDirective)
+        assertEquals(1, call.notes("circuit_breaker").size)
+        assertTrue(call.notes("unlock").isEmpty())
+        assertEquals(1, pivot.hud.introTurns)
+        assertEquals(0, pivot.hud.retrievalTurns)
+        assertEquals(0, pivot.hud.coldRecallsPassed)
 
-        // Attempt 1 (text-only fallback without audio): observes missing 还, then emits stage note at TurnComplete
-        // if the tutor did not already address it.
-        val miss1 = director.observeUserTurn("你好吗？", onsetMs = 1_500, nowMs = t0 + 10_000L)
-        assertEquals(1, miss1.hud.auditorCatches)
-        val miss1Steer = director.onTutorTurnComplete("Got it, moving on.", nowMs = t0 + 12_000L)
-        val miss1Directive = requireNotNull(miss1Steer.silentDirective)
-        assertTrue("Expected missing '还' flagged", miss1Directive.contains("还"))
-        assertTrue(miss1Directive.contains("RAW AUDIO"))
-
-        // Attempt 2: triggers 2-retry anxiety circuit breaker AND rotates away from stuck item #1 at TurnComplete.
-        director.observeUserTurn("你好吗", onsetMs = 2_000, nowMs = t0 + 20_000L)
-        val breakerSteer = director.onTutorTurnComplete("Almost!", nowMs = t0 + 22_000L)
-        val breakerDirective = requireNotNull(breakerSteer.silentDirective)
-        assertTrue("Expected anxiety circuit breaker", breakerDirective.contains("Anxiety circuit breaker"))
-        assertTrue(
-            "Circuit breaker should rotate to next item, still on ${breakerSteer.hud.activeTargetPhrase}",
-            breakerSteer.hud.activeTargetPhrase != "你还好吗",
-        )
+        call.user(24_000, "好")
+        assertNull(call.tutor(26_000, "Let's keep walking.").silentDirective)
+        assertTrue(call.notes("callback").isEmpty())
+        call.user(30_000, "好")
+        assertEquals(0, call.director.currentHud().retrievalTurns)
+        assertEquals(1, call.notes("circuit_breaker").size)
+        call.tutor(46_999, "Where to next?")
+        assertTrue(call.notes("unlock").isEmpty())
+        call.user(47_000, "好")
+        val unlock = call.tutor(47_001, "We can walk on.")
+        assertEquals(1, call.notes("unlock").size)
+        assertEquals(1, unlock.hud.introTurns)
     }
 
     @Test
-    fun `detects L1 slip, suppresses redundant cue when tutor already corrected it, and schedules 0-new-item fluency call`() {
-        val director = PedagogicalDirector(minimalPhonetics)
-        val knownItems = StarterCurriculum.seedItems()
-            .filter { it.themeId == "zh_politeness" }
-            .map { it.copy(masteryStage = MasteryStage.CONSOLIDATING, lastReviewMs = 100L, dueAtMs = 200L) }
-
-        val fluencyPlan = director.planSession(
-            language = TargetLanguage.MANDARIN,
-            bridgeLanguage = BridgeLanguage.ENGLISH,
-            level = ProficiencyLevel.BEGINNER,
-            allItems = knownItems,
-            completedSessionCount = 5,
-            fallbackMemoryBlock = null,
-            nowMs = 1_000_000L,
-        )
-
-        assertTrue(fluencyPlan.isFluencySession)
-        assertEquals(0, fluencyPlan.newItems.size)
-        assertTrue(fluencyPlan.dueReviewItems.isNotEmpty())
-
-        // Learner says "Thanks." -> tutor ignores the slip -> TurnComplete emits L1 slip stage note.
-        val slip = director.observeUserTurn("Thanks.", onsetMs = 1_200, nowMs = 1_010_000L)
+    fun `fluency call corrects a slip once and stays quiet when the tutor already addressed it`() {
+        val items = mandarin.filter { it.themeId == "zh_politeness" }
+            .map { it.reviewed().copy(masteryStage = MasteryStage.CONSOLIDATING) }
+        val call = DirectorCall(items, completed = 5, level = ProficiencyLevel.BEGINNER)
+        assertTrue(call.plan.isFluencySession)
+        assertTrue(call.plan.newItems.isEmpty())
+        assertTrue(call.plan.dueReviewItems.isNotEmpty())
+        call.tutor(2_000, "Here you go.")
+        val slip = call.user(10_000, "Thanks.")
+        assertEquals("谢谢", slip.evaluatedItem?.targetScript)
         assertEquals(1, slip.hud.auditorCatches)
-        val slipSteer = director.onTutorTurnComplete("No problem, ready to sit?", nowMs = 1_012_000L)
-        val slipDirective = requireNotNull(slipSteer.silentDirective)
-        assertTrue(slipDirective.contains("谢谢"))
-
-        // Learner slips again, but this time Tutor catches it live -> TurnComplete stays silent (no double nag).
-        director.observeUserTurn("Thanks.", onsetMs = 1_100, nowMs = 1_020_000L)
-        val alreadyHandled = director.onTutorTurnComplete("Haha, how do we say thank you in Mandarin?", nowMs = 1_022_000L)
-        assertNull("Tutor already addressed the L1 slip; Director must stay silent", alreadyHandled.silentDirective)
+        assertNotNull(call.tutor(12_000, "Ready to sit?").silentDirective)
+        call.user(20_000, "Thanks.")
+        assertNull(call.tutor(22_000, "How do we say thank you in Mandarin?").silentDirective)
+        assertEquals(1, call.notes("l1_slip").size)
+        assertEquals("谢谢", call.finish(25_000).updatedSkillItems.single().targetScript)
     }
 
     @Test
-    fun `primed echo denies cold-recall credit without rewinding the scene, while unprimed recall advances cleanly`() {
-        val director = PedagogicalDirector(minimalPhonetics)
-        val items = StarterCurriculum.seedItems().filter { it.themeId == "zh_cafe" }
-        val t0 = 1_000_000L
-
-        director.planSession(
-            language = TargetLanguage.MANDARIN,
-            bridgeLanguage = BridgeLanguage.ENGLISH,
-            level = ProficiencyLevel.ZERO,
-            allItems = items,
-            completedSessionCount = 0,
-            fallbackMemoryBlock = null,
-            nowMs = t0,
-        )
-
-        assertEquals(InCallItemStage.T0_MOTOR_ECHO, director.currentHud().activeTargetStage)
-        assertEquals(0, director.currentHud().retrievalTurns)
-
-        // Immediate echo passes T0 -> moves to R1_DELAYED without incrementing retrievalTurns.
-        val afterT0 = director.observeUserTurn("我要", onsetMs = 1_100, nowMs = t0 + 8_000L)
-        assertEquals(0, afterT0.hud.retrievalTurns)
-        assertEquals(InCallItemStage.R1_DELAYED, afterT0.hud.activeTargetStage)
-        assertNull(director.onTutorTurnComplete("Great, what drink would you like?", nowMs = t0 + 10_000L).silentDirective)
-
-        // Primed R1 (tutor just spoke "我要" after learner asked for help):
-        // must NOT inflate coldRecallsPassed AND must NOT inject an immediate echo-rewind scold!
-        val primedR1 = director.observeUserTurn(
-            userTranscript = "我要",
-            lastTutorTranscript = "Just say 我要 for I want.",
-            onsetMs = 1_000,
-            nowMs = t0 + 30_000L,
-        )
-        assertEquals(0, primedR1.hud.coldRecallsPassed)
-        assertEquals(InCallItemStage.R1_DELAYED, primedR1.hud.activeTargetStage)
-        val afterPrimedSteer = director.onTutorTurnComplete("Sure, coming right up!", nowMs = t0 + 32_000L)
-        assertNull(
-            "Primed echo must not emit an echo-scold rewind directive (got: ${afterPrimedSteer.silentDirective})",
-            afterPrimedSteer.silentDirective,
-        )
-
-        // Unprimed R1 (tutor elicited purely from English meaning) DOES count as cold recall.
-        val coldR1 = director.observeUserTurn(
-            userTranscript = "我要",
-            lastTutorTranscript = "How do you say 'I want'?",
-            onsetMs = 1_100,
-            nowMs = t0 + 60_000L,
-        )
-        assertEquals(1, coldR1.hud.coldRecallsPassed)
-        assertEquals(1, coldR1.hud.retrievalTurns)
+    fun `addressing a slip stays quiet on that turn without suppressing a later callback`() {
+        val items = mandarin.filter { it.themeId == "zh_politeness" }
+            .map { it.reviewed().copy(masteryStage = MasteryStage.CONSOLIDATING) }
+        val call = DirectorCall(items, completed = 5, level = ProficiencyLevel.BEGINNER)
+        call.tutor(2_000, "Here you go.")
+        call.user(10_000, "Thanks.")
+        assertNotNull(call.tutor(12_000, "Ready to sit?").silentDirective)
+        call.user(20_000, "Thanks.")
+        assertNull(call.tutor(22_000, "How do we say thank you in Mandarin?").silentDirective)
+        call.user(26_000, "谢谢")
+        val next = call.tutor(28_000, "不客气。")
+        assertNotNull(next.silentDirective)
+        assertEquals(1, call.notes("callback").size)
     }
 
     @Test
-    fun `peeking transcript downgrades FSRS stability compared to unassisted cold recall`() {
-        val items = StarterCurriculum.seedItems().filter { it.themeId == "zh_cafe" }
-        val t0 = 1_000_000L
+    fun `motor echo and primed repetition leave R1 open for an independent answer without rewinding the scene`() {
+        val call = DirectorCall(listOf(skill("我要")))
+        call.tutor(2_000, "我要 means I want.")
+        val motor = call.user(8_000, "我要")
+        assertEquals(0, motor.hud.retrievalTurns)
+        assertEquals(InCallItemStage.R1_DELAYED, motor.hud.activeTargetStage)
+        call.tutor(10_000, "What would you like?")
+        call.user(21_000, "How do I say I want?")
+        call.tutor(24_000, "Just say 我要 for I want.")
+        val primed = call.user(30_000, "我要")
+        assertEquals(0, primed.hud.coldRecallsPassed)
+        assertEquals(InCallItemStage.R1_DELAYED, primed.hud.activeTargetStage)
+        call.tutor(32_000, "How do you say I want?")
+        assertTrue(call.notes("omission").isEmpty())
+        val independent = call.user(36_000, "我要")
+        assertEquals(1, independent.hud.coldRecallsPassed)
+        assertEquals(1, independent.hud.retrievalTurns)
+        assertEquals(2, call.finish(40_000).scorecard.assistedTurns)
+    }
 
-        fun runRecall(peeked: Boolean): Double {
-            val director = PedagogicalDirector(minimalPhonetics)
-            director.planSession(
-                language = TargetLanguage.MANDARIN,
-                bridgeLanguage = BridgeLanguage.ENGLISH,
-                level = ProficiencyLevel.ZERO,
-                allItems = items,
-                completedSessionCount = 0,
-                fallbackMemoryBlock = null,
-                nowMs = t0,
-            )
-            director.observeUserTurn("我要", onsetMs = 1_000, nowMs = t0 + 5_000L)
-            if (peeked) director.markHintPeeked()
-            director.observeUserTurn(
-                userTranscript = "我要",
-                lastTutorTranscript = "How do you say 'I want'?",
-                onsetMs = 1_100,
-                nowMs = t0 + 30_000L,
-            )
-            val report = director.finishSession(sessionId = 1L, nowMs = t0 + 60_000L)
-            return report.updatedSkillItems.first { it.targetScript == "我要" }.stabilityDays
+    @Test
+    fun `peek shortens stability for the affected delayed attempt`() {
+        fun recall(peeked: Boolean): Double {
+            val call = DirectorCall(listOf(skill("我要")))
+            call.tutor(2_000, "我要 means I want.")
+            call.user(5_000, "我要")
+            call.tutor(8_000, "Good, the counter is open.")
+            call.user(15_000, "好")
+            call.tutor(25_000, "How do you say I want?")
+            if (peeked) call.director.markHintPeeked()
+            val response = call.user(30_000, "我要")
+            assertEquals(if (peeked) 0 else 1, response.hud.retrievalTurns)
+            return call.finish(60_000).updatedSkillItems.single().stabilityDays
         }
-
-        val unpeekedStability = runRecall(peeked = false)
-        val peekedStability = runRecall(peeked = true)
-        assertTrue(
-            "Peeking should yield shorter FSRS stability ($peekedStability) than unassisted cold recall ($unpeekedStability)",
-            peekedStability < unpeekedStability,
-        )
+        assertTrue(recall(peeked = true) < recall(peeked = false))
     }
 
     @Test
-    fun `blind raw audio audit heals ASR false negative without penalizing learner`() {
-        val director = PedagogicalDirector(minimalPhonetics)
-        val checkinItems = StarterCurriculum.seedItems().filter { it.themeId == "zh_checkin" }
-        val t0 = 1_000_000L
-
-        director.planSession(
-            language = TargetLanguage.MANDARIN,
-            bridgeLanguage = BridgeLanguage.ENGLISH,
-            level = ProficiencyLevel.ZERO,
-            allItems = checkinItems,
-            completedSessionCount = 0,
-            fallbackMemoryBlock = null,
-            nowMs = t0,
-        )
-
-        val turn = director.observeUserTurn(
-            userTranscript = "你好吗？",
-            onsetMs = 1_000,
-            nowMs = t0 + 10_000L,
-            hasTurnAudio = true,
-            userTranscriptEntryId = 42L,
-        )
+    fun `blind audio can heal a misheard motor echo but cannot make it a retrieval`() {
+        val call = DirectorCall(listOf(skill("你还好吗")))
+        call.tutor(2_000, "Try 你还好吗.")
+        val turn = call.user(10_000, "你好吗？", audio = true)
         assertEquals(0, turn.hud.auditorCatches)
         val pending = requireNotNull(turn.needsAsyncAudit)
-        assertEquals(42L, pending.transcriptEntryId)
-
-        val healed = director.onAsyncAuditResult(
-            pending = pending,
-            verdict = TurnAuditVerdict(
-                passed = false,
-                heardTranscript = "你还好吗",
-                fromAudio = true,
-            ),
-            nowMs = t0 + 11_000L,
+        assertEquals(1L, pending.transcriptEntryId)
+        val healed = call.director.onAsyncAuditResult(
+            pending,
+            TurnAuditVerdict(passed = false, heardTranscript = "你还好吗", fromAudio = true),
+            START_MS + 11_000,
         )
         assertEquals("你还好吗", healed.healedUserTranscript)
         assertEquals(0, healed.hud.auditorCatches)
         assertEquals(InCallItemStage.R1_DELAYED, healed.hud.activeTargetStage)
+        assertEquals(0, healed.hud.retrievalTurns)
+        assertEquals(1, call.finish(12_000).scorecard.assistedTurns)
     }
 
     @Test
-    fun `exempts meta and pushback turns, credits multiple phrases in one turn, and never spams repeated callbacks`() {
-        val director = PedagogicalDirector(minimalPhonetics)
-        val cafeReviewed = StarterCurriculum.seedItems()
-            .filter { it.id in setOf("zh-CN:duoshao_qian", "zh-CN:yi_bei", "zh-CN:kafei") }
-            .map { it.copy(masteryStage = MasteryStage.LEARNING, lastReviewMs = 100L, dueAtMs = 200L) }
-        val checkinNew = StarterCurriculum.seedItems().filter { it.themeId == "zh_checkin" }
-        val t0 = 1_000_000L
-
-        val plan = director.planSession(
-            language = TargetLanguage.MANDARIN,
-            bridgeLanguage = BridgeLanguage.ENGLISH,
-            level = ProficiencyLevel.ZERO,
-            allItems = checkinNew + cafeReviewed,
-            completedSessionCount = 5,
-            fallbackMemoryBlock = null,
-            nowMs = t0,
-        )
-
-        assertTrue(plan.isFluencySession)
-        assertTrue("Expected cafe setting, got ${plan.settingSummary}", plan.settingSummary.contains("coffee", ignoreCase = true))
-
-        // Meta/help and Session 21 pushback phrases never penalize or trigger directives.
-        for (q in listOf("What words are unlocked?", "I don't remember.", "Wait, that doesn't make sense.", "I just asked.", "I did.")) {
-            val out = director.observeUserTurn(q, onsetMs = 1_000, nowMs = t0 + 10_000L, hasTurnAudio = true)
-            assertEquals("Meta/pushback '$q' should not penalize", 0, out.hud.auditorCatches)
-            assertNull("Meta/pushback '$q' should not queue audio audit", out.needsAsyncAudit)
-            assertNull("Meta/pushback '$q' should stay silent on TurnComplete", director.onTutorTurnComplete("Sorry about that.", nowMs = t0 + 12_000L).silentDirective)
+    fun `Session 21 pushback stays ungraded and multiple eligible chunks count as one retrieval turn`() {
+        val cafe = listOf("多少钱", "一杯", "咖啡").map { skill(it).reviewed() }
+        val call = DirectorCall(mandarin.filter { it.themeId == "zh_checkin" } + cafe, completed = 5)
+        assertTrue(call.plan.isFluencySession)
+        assertEquals("Beijing Cafe Counter", call.plan.themeTitle)
+        call.tutor(1_000, "Ready?")
+        val questions = listOf("What words are unlocked?", "I don't remember.", "Wait, that doesn't make sense.", "I just asked.", "I did.")
+        questions.forEachIndexed { index, question ->
+            val at = 3_000L + index * 4_000L
+            val out = call.user(at, question, audio = true)
+            assertEquals(question, 0, out.hud.auditorCatches)
+            assertNull(question, out.needsAsyncAudit)
+            assertNull(question, call.tutor(at + 2_000, "What would you like to ask?").silentDirective)
         }
-
-        // Session 21 Turn 41: saying "多少钱, 一杯茶?" credits BOTH duoshao_qian AND yi_bei in a single turn.
-        val multi = director.observeUserTurn(
-            userTranscript = "多少钱, 一杯茶?",
-            lastTutorTranscript = "What would you like to ask?",
-            onsetMs = 1_200,
-            nowMs = t0 + 25_000L,
-            hasTurnAudio = true,
-        )
+        val multi = call.user(25_000, "多少钱, 一杯茶?", audio = true)
         assertEquals(0, multi.hud.auditorCatches)
         assertEquals(2, multi.hud.coldRecallsPassed)
+        assertEquals(1, multi.hud.retrievalTurns)
+        assertEquals(2, call.finish(27_000).scorecard.independentTargetCount)
+    }
 
-        // Advance past R2 delay (90s+) and confirm a quiet callback fires AT MOST ONCE, never spamming.
-        director.observeUserTurn("好的", onsetMs = 900, nowMs = t0 + 120_000L)
-        director.onTutorTurnComplete("Here is your coffee.", nowMs = t0 + 122_000L)
-        director.observeUserTurn("好的", onsetMs = 900, nowMs = t0 + 135_000L)
-        val firstCallback = director.onTutorTurnComplete("Enjoy your drink!", nowMs = t0 + 137_000L).silentDirective
-        assertNotNull("Expected one single quiet callback once R2 delay elapsed", firstCallback)
-
-        // Subsequent conversational turns without practicing that item must NOT repeat the same callback.
-        val repeats = (1..4).mapNotNull { i ->
-            director.observeUserTurn("Alright, sounds good.", onsetMs = 900, nowMs = t0 + 150_000L + i * 15_000L)
-            director.onTutorTurnComplete("Anything else?", nowMs = t0 + 152_000L + i * 15_000L).silentDirective
+    @Test
+    fun `episode review excludes off-theme due items and a silent unlock is not a presentation`() {
+        val bill = episode("zh_ep04_street_bill")
+        val items = mandarin.map {
+            if (it.targetScript in setOf("多少钱", "一杯", "我很累")) it.reviewed(START_MS - 3_600_000L) else it
         }
-        assertTrue(
-            "Same item callback must never be spammed repeatedly; got ${repeats.size} repeats: $repeats",
-            repeats.count { it == firstCallback } == 0,
-        )
+        val call = DirectorCall(items, bill, completed = 20)
+        assertEquals(listOf("多少钱"), call.plan.dueReviewItems.map { it.targetScript })
+        assertEquals(listOf("太贵了", "这个", "买单"), call.plan.newItems.map { it.targetScript })
+        call.tutor(5_000, "Ready to check the bill?")
+        call.user(15_000, "多少钱?")
+        val cue = call.tutor(18_000, "It is 34 yuan.")
+        assertNotNull(cue.silentDirective)
+        assertEquals(0, cue.hud.introTurns)
+        assertFalse(cue.hud.activeTargetPhrase == "太贵了")
+        call.user(21_000, "好")
+        val heard = call.tutor(24_000, "太贵了 means too expensive.")
+        assertEquals("太贵了", heard.hud.activeTargetPhrase)
+        assertEquals(1, heard.hud.introTurns)
     }
 
     @Test
-    fun `episode keeps focus on its own targets without off-theme review hijacking and unlocks new items smoothly`() {
-        val episodesFile = File("src/main/assets/episodes/zh-CN.json")
-        val ep04 = AssetEpisodeCatalog.parseEpisodesJson(episodesFile.readText())
-            .first { it.id == "zh_ep04_street_bill" }
-
-        val t0 = 100_000_000L
-        val allSkills = StarterCurriculum.seedItems()
-            .filter { it.languageCode == "zh-CN" }
-            .map { skill ->
-                when (skill.id) {
-                    // Reproduce Session 21 exact DB state: duoshao_qian reviewed + unrelated overdue yi_bei & wo_hen_lei.
-                    "zh-CN:duoshao_qian", "zh-CN:yi_bei", "zh-CN:wo_hen_lei" ->
-                        skill.copy(masteryStage = MasteryStage.LEARNING, lastReviewMs = t0 - 3_600_000L, dueAtMs = t0 - 1_000L)
-                    else -> skill
-                }
-            }
-
-        val director = PedagogicalDirector(minimalPhonetics)
-        val plan = director.planSession(
-            language = TargetLanguage.MANDARIN,
-            bridgeLanguage = BridgeLanguage.ENGLISH,
-            level = ProficiencyLevel.ZERO,
-            allItems = allSkills,
-            completedSessionCount = 20,
-            fallbackMemoryBlock = null,
-            nowMs = t0,
-            episode = ep04,
-        )
-
-        // Unrelated overdue items (yi_bei, wo_hen_lei) must NOT hijack Episode 4.
-        assertEquals(listOf("zh-CN:duoshao_qian"), plan.dueReviewItems.map { it.id })
-        assertEquals(listOf("zh-CN:tai_gui_le", "zh-CN:zhege", "zh-CN:maidan"), plan.newItems.map { it.id })
-        assertTrue("Episode prompt must lock first-person NPC persona", plan.systemInstruction.contains("FIRST PERSON"))
-        assertTrue("Opening kickoff must anchor Uncle Chen in first person", plan.openingKickoff.contains("Uncle Chen"))
-
-        // After the learner practices opening review duoshao_qian, TurnComplete unlocks tai_gui_le cleanly.
-        director.observeUserTurn("多少钱?", lastTutorTranscript = "Ready to check the bill?", onsetMs = 1_100, nowMs = t0 + 15_000L)
-        val unlockTaiGuiLe = director.onTutorTurnComplete("It is 34 yuan.", nowMs = t0 + 18_000L)
-        assertTrue(
-            "Expected tai_gui_le unlocked promptly after opening review, got: ${unlockTaiGuiLe.silentDirective}",
-            unlockTaiGuiLe.silentDirective?.contains("太贵了") == true,
-        )
-        assertEquals("太贵了", unlockTaiGuiLe.hud.activeTargetPhrase)
+    fun `Whisper Hint is local to one skill and preserves credit for other targets`() {
+        val cafe = episode("zh_ep01_cafe_order")
+        val call = DirectorCall(mandarin.filter { it.id in cafe.targetItemIds }.map { it.reviewed() }, cafe)
+        call.tutor(2_000, "How do you say I want?")
+        val first = requireNotNull(call.director.requestWhisperHint(0))
+        val full = requireNotNull(call.director.requestWhisperHint(1))
+        assertEquals("我", first.cueHanzi)
+        assertTrue(first.cuePhonetic.endsWith("..."))
+        assertEquals("我要", full.cueHanzi)
+        assertEquals(first.itemId, full.itemId)
+        assertTrue(full.gloss.isNotBlank())
+        val mixed = call.user(10_000, "我要咖啡")
+        assertEquals(1, mixed.hud.coldRecallsPassed)
+        assertFalse(requireNotNull(call.tutor(12_000, "How would you like it?").hud.activeProp).frictionTriggered)
+        call.user(19_000, "热的")
+        call.tutor(21_000, "Let me check.")
+        val report = call.finish(22_000)
+        assertEquals(2, report.scorecard.independentTargetCount)
+        assertEquals(1, report.scorecard.assistedTurns)
+        assertFalse(report.skillUpdates.single { it.targetScript == "我要" }.wasCrossSessionColdWin)
+        assertTrue(report.skillUpdates.single { it.targetScript == "咖啡" }.wasCrossSessionColdWin)
     }
 
     @Test
-    fun `episode friction event mutates live prop after threshold cold recalls at TurnComplete and whisper hint marks HARD`() {
-        val cafeFile = File("src/main/assets/episodes/zh-CN.json")
-        val ep01 = AssetEpisodeCatalog.parseEpisodesJson(cafeFile.readText())
-            .first { it.id == "zh_ep01_cafe_order" }
-
-        val director = PedagogicalDirector(minimalPhonetics)
-        val cafeSkills = StarterCurriculum.seedItems()
-            .filter { it.id in ep01.targetItemIds }
-            .map { it.copy(masteryStage = MasteryStage.LEARNING, lastReviewMs = 100L, dueAtMs = 200L) }
-        val t0 = 100_000_000L
-
-        director.planSession(
-            language = TargetLanguage.MANDARIN,
-            bridgeLanguage = BridgeLanguage.ENGLISH,
-            level = ProficiencyLevel.ZERO,
-            allItems = cafeSkills,
-            completedSessionCount = 2,
-            fallbackMemoryBlock = null,
-            nowMs = t0,
-            episode = ep01,
-        )
-
-        val initialProp = requireNotNull(director.currentHud().activeProp)
-        assertFalse(initialProp.frictionTriggered)
-        assertEquals("HOT / ICED", initialProp.prop.items.first { it.id == "coffee" }.badge)
-
-        // Two-step Whisper Hint works locally without mutating target phrase.
-        val hint1 = requireNotNull(director.requestWhisperHint(0))
-        assertEquals(1, hint1.step)
-        assertTrue(hint1.cuePhonetic.endsWith("..."))
-        val hint2 = requireNotNull(director.requestWhisperHint(1))
-        assertEquals(2, hint2.step)
-        assertTrue(hint2.gloss.isNotBlank())
-
-        // 1st cold recall
-        director.observeUserTurn("我要", lastTutorTranscript = "How do you say 'I want'?", onsetMs = 1_100, nowMs = t0 + 10_000L)
-        director.onTutorTurnComplete("What would you like?", nowMs = t0 + 12_000L)
-        assertFalse(requireNotNull(director.currentHud().activeProp).frictionTriggered)
-
-        // 2nd cold recall crosses triggerAfterR1Count = 2 -> TurnComplete mutates prop and emits Scene twist!
-        director.observeUserTurn(
-            userTranscript = "咖啡",
-            lastTutorTranscript = "What drink would you like?",
-            onsetMs = 1_200,
-            nowMs = t0 + 25_000L,
-        )
-        val twistSteer = director.onTutorTurnComplete("One coffee coming up!", nowMs = t0 + 27_000L)
-        val mutatedProp = requireNotNull(twistSteer.hud.activeProp)
-        assertTrue("Expected frictionTriggered after 2 cold recalls", mutatedProp.frictionTriggered)
-        assertEquals("ICED ONLY", mutatedProp.prop.items.first { it.id == "coffee" }.badge)
-        assertTrue(requireNotNull(twistSteer.silentDirective).contains("scene twist"))
-
-        // PlacementDirector promotes lower-tier NEW skills for returning learners.
-        val allMandarin = StarterCurriculum.seedItems().filter { it.languageCode == "zh-CN" }
-        assertEquals(0, PlacementDirector.promoteSkillsForLevel(allMandarin, ProficiencyLevel.ZERO, t0).size)
-        val beginnerPromoted = PlacementDirector.promoteSkillsForLevel(allMandarin, ProficiencyLevel.BEGINNER, t0)
-        assertEquals(8, beginnerPromoted.size)
-        assertTrue(beginnerPromoted.all { it.masteryStage == MasteryStage.CONSOLIDATING })
+    fun `placement promotes the introductory themes only for a returning beginner`() {
+        assertTrue(PlacementDirector.promoteSkillsForLevel(mandarin, ProficiencyLevel.ZERO, START_MS).isEmpty())
+        val promoted = PlacementDirector.promoteSkillsForLevel(mandarin, ProficiencyLevel.BEGINNER, START_MS)
+        assertEquals(8, promoted.size)
+        assertTrue(promoted.all { it.masteryStage == MasteryStage.CONSOLIDATING })
     }
 
     @Test
-    fun `detects code-switched L1 slip when Hanzi and English appear in the same utterance`() {
-        val director = PedagogicalDirector(minimalPhonetics)
-        val cafeAndPoliteness = StarterCurriculum.seedItems()
-            .filter { it.id in setOf("zh-CN:wo_yao", "zh-CN:kafei", "zh-CN:xiexie") }
-            .map { it.copy(masteryStage = MasteryStage.CONSOLIDATING, lastReviewMs = 100L, dueAtMs = 200L) }
-
-        director.planSession(
-            language = TargetLanguage.MANDARIN,
-            bridgeLanguage = BridgeLanguage.ENGLISH,
-            level = ProficiencyLevel.BEGINNER,
-            allItems = cafeAndPoliteness,
-            completedSessionCount = 2,
-            fallbackMemoryBlock = null,
-            nowMs = 1_000_000L,
-        )
-
-        val codeSwitch = director.observeUserTurn("我要 coffee", onsetMs = 1_100, nowMs = 1_010_000L)
-        assertEquals(1, codeSwitch.hud.auditorCatches)
-        val slipDirective = requireNotNull(director.onTutorTurnComplete("Sure, anything else?", nowMs = 1_012_000L).silentDirective)
-        assertTrue("Expected slip catch for 咖啡, got: $slipDirective", slipDirective.contains("咖啡"))
-
-        val clean = director.observeUserTurn("我要咖啡", onsetMs = 1_000, nowMs = 1_025_000L)
+    fun `code switching penalizes only the slipped word and preserves the spoken frame`() {
+        val call = DirectorCall(listOf("我要", "咖啡", "谢谢").map { skill(it).reviewed() }, level = ProficiencyLevel.BEGINNER)
+        call.tutor(2_000, "What would you like?")
+        val mixed = call.user(10_000, "我要 coffee")
+        assertEquals(1, mixed.hud.auditorCatches)
+        assertEquals(1, mixed.hud.retrievalTurns)
+        assertNotNull(call.tutor(12_000, "Anything else?").silentDirective)
+        assertTrue(call.notes("l1_slip").single().contains("item=zh-CN:kafei"))
+        val clean = call.user(25_000, "我要咖啡")
         assertEquals(1, clean.hud.auditorCatches)
-
-        val banter = director.observeUserTurn("好的", onsetMs = 900, nowMs = 1_040_000L)
-        assertNull("Unrelated banter should not overwrite active target clip", banter.evaluatedItem)
+        call.tutor(27_000, "Here you go.")
+        assertNull(call.user(40_000, "好的").evaluatedItem)
+        val report = call.finish(42_000)
+        val updates = report.updatedSkillItems.associateBy { it.targetScript }
+        assertEquals(0, updates.getValue("我要").l1SlipCount)
+        assertEquals(1, updates.getValue("咖啡").l1SlipCount)
+        assertEquals(1, updates.getValue("我要").coldRecallStreak)
+        assertEquals(0, updates.getValue("咖啡").coldRecallStreak)
     }
 
     @Test
-    fun `skips unattempted review items in finishSession and catches wrong-phrase confusion when tutor explicitly elicited active target`() {
-        val phonetics = MandarinPhoneticsEngine(
-            mapOf(
-                "对不起" to "dui4 bu5 qi3",
-                "没关系" to "mei2 guan1 xi5",
-                "不客气" to "bu4 ke4 qi5",
-            ),
-        )
-        val director = PedagogicalDirector(phonetics)
-        val politenessItems = StarterCurriculum.seedItems()
-            .filter { it.id in setOf("zh-CN:mei_guanxi", "zh-CN:duibuqi", "zh-CN:bu_keqi") }
-            .sortedBy { if (it.id == "zh-CN:mei_guanxi") 0 else 1 }
-            .map { it.copy(masteryStage = MasteryStage.LEARNING, lastReviewMs = 100L, dueAtMs = 200L) }
-
-        director.planSession(
-            language = TargetLanguage.MANDARIN,
-            bridgeLanguage = BridgeLanguage.ENGLISH,
-            level = ProficiencyLevel.ZERO,
-            allItems = politenessItems,
-            completedSessionCount = 5,
-            fallbackMemoryBlock = null,
-            nowMs = 1_000_000L,
-        )
-
-        val confused = director.observeUserTurn(
-            userTranscript = "对不起。",
-            lastTutorTranscript = "How would you tell me it doesn't matter?",
-            onsetMs = 1_200,
-            nowMs = 1_010_000L,
-        )
-        assertTrue("Expected wrong-phrase confusion flagged as error", confused.hadErrorOrRetry)
-        assertEquals("zh-CN:mei_guanxi", confused.evaluatedItem?.id)
+    fun `wrong isolated phrase after explicit elicitation is corrected and unattempted reviews are untouched`() {
+        val call = DirectorCall(listOf("没关系", "对不起", "不客气").map { skill(it).reviewed() }, completed = 5)
+        call.tutor(2_000, "How would you tell me it doesn't matter?")
+        val confused = call.user(10_000, "对不起。")
+        assertTrue(confused.hadErrorOrRetry)
+        assertEquals("没关系", confused.evaluatedItem?.targetScript)
         assertEquals(1, confused.hud.auditorCatches)
-        val steer = director.onTutorTurnComplete("Okay!", nowMs = 1_012_000L)
-        assertTrue(requireNotNull(steer.silentDirective).contains("没关系"))
-
-        val report = director.finishSession(sessionId = 99L, nowMs = 1_060_000L)
-        val updatedIds = report.updatedSkillItems.map { it.id }.toSet()
-        assertTrue("Expected attempted zh-CN:mei_guanxi to update", "zh-CN:mei_guanxi" in updatedIds)
-        assertFalse("Unattempted zh-CN:bu_keqi must not be updated in FSRS", "zh-CN:bu_keqi" in updatedIds)
+        assertNotNull(call.tutor(12_000, "Okay!").silentDirective)
+        val updates = call.finish(60_000).updatedSkillItems
+        assertTrue(updates.any { it.targetScript == "没关系" })
+        assertFalse(updates.any { it.targetScript == "不客气" })
     }
 
     @Test
-    fun `multi-word sentence matching tutor cue is not flagged as wrong-phrase confusion and is excluded from isolated contour comparison`() {
-        val phonetics = MandarinPhoneticsEngine(
-            mapOf(
-                "你" to "ni3",
-                "还" to "hai2",
-                "好" to "hao3",
-                "吗" to "ma5",
-                "我要" to "wo3 yao4",
-                "热的" to "re4 de5",
-                "咖啡" to "ka1 fei1",
-            ),
-        )
-        val director = PedagogicalDirector(phonetics)
-        val items = StarterCurriculum.seedItems()
-            .filter { it.id in setOf("zh-CN:ni_hai_hao_ma", "zh-CN:re_de", "zh-CN:kafei") }
-            .sortedBy { if (it.id == "zh-CN:ni_hai_hao_ma") 0 else 1 }
-            .map { it.copy(masteryStage = MasteryStage.LEARNING, lastReviewMs = 100L, dueAtMs = 200L) }
-
-        director.planSession(
-            language = TargetLanguage.MANDARIN,
-            bridgeLanguage = BridgeLanguage.ENGLISH,
-            level = ProficiencyLevel.ZERO,
-            allItems = items,
-            completedSessionCount = 5,
-            fallbackMemoryBlock = null,
-            nowMs = 1_000_000L,
-        )
-
-        val sentenceOutcome = director.observeUserTurn(
-            userTranscript = "我要热的咖啡。",
-            lastTutorTranscript = "Word order matters: say '热的咖啡' for hot coffee. After that, ask me again, 'Are you okay?'",
-            onsetMs = 1_400,
-            nowMs = 1_010_000L,
-        )
-        assertFalse("Valid multi-word sentence must not be flagged as confusion error", sentenceOutcome.hadErrorOrRetry)
-        assertFalse("6-character sentence must not be recorded as isolated 2-character re_de contour", sentenceOutcome.isContourComparable)
-        assertEquals(0, sentenceOutcome.hud.auditorCatches)
-
-        val isolatedOutcome = director.observeUserTurn(
-            userTranscript = "你还好吗？",
-            lastTutorTranscript = "Now ask me: are you okay?",
-            onsetMs = 1_100,
-            nowMs = 1_025_000L,
-        )
-        assertTrue("Isolated 4-character match should be contour-comparable", isolatedOutcome.isContourComparable)
+    fun `multi-word answer is neither isolated contour evidence nor a wrong-phrase confusion`() {
+        val call = DirectorCall(listOf("你还好吗", "热的", "咖啡").map { skill(it).reviewed() }, completed = 5)
+        call.tutor(3_000, "Say 热的咖啡 for hot coffee. After that ask me again, 'Are you okay?'")
+        val sentence = call.user(10_000, "我要热的咖啡。")
+        assertFalse(sentence.hadErrorOrRetry)
+        assertFalse(sentence.isContourComparable)
+        assertEquals(0, sentence.hud.auditorCatches)
+        call.tutor(20_000, "Now ask me: are you okay?")
+        assertTrue(call.user(25_000, "你还好吗？").isContourComparable)
     }
 
     @Test
-    fun `Session 22 regression - includes also-known skills in Mandarin-first prompt and credits spontaneous known reuse without hijacking episode`() {
-        val phonetics = MandarinPhoneticsEngine(
-            mapOf(
-                "我要" to "wo3 yao4",
-                "咖啡" to "ka1 fei1",
-                "热的" to "re4 de5",
-                "不要" to "bu4 yao4",
-                "一杯" to "yi1 bei1",
-                "冰的" to "bing1 de5",
-            ),
-        )
-        val episodesFile = File("src/main/assets/episodes/zh-CN.json")
-        val ep01 = AssetEpisodeCatalog.parseEpisodesJson(episodesFile.readText())
-            .first { it.id == "zh_ep01_cafe_order" }
-
-        val t0 = 100_000_000L
-        val allSkills = StarterCurriculum.seedItems()
-            .filter { it.languageCode == "zh-CN" }
-            .map { skill ->
-                when (skill.id) {
-                    "zh-CN:wo_yao", "zh-CN:kafei", "zh-CN:re_de", "zh-CN:bu_yao",
-                    "zh-CN:yi_bei", "zh-CN:bing_de",
-                    -> skill.copy(masteryStage = MasteryStage.LEARNING, lastReviewMs = t0 - 86_400_000L, dueAtMs = t0 - 1_000L)
-                    else -> skill
-                }
-            }
-
-        val director = PedagogicalDirector(phonetics)
-        val plan = director.planSession(
-            language = TargetLanguage.MANDARIN,
-            bridgeLanguage = BridgeLanguage.ENGLISH,
-            level = ProficiencyLevel.ZERO,
-            allItems = allSkills,
-            completedSessionCount = 21,
-            fallbackMemoryBlock = null,
-            nowMs = t0,
-            episode = ep01,
-        )
-
-        // Episode 1 keeps focus strictly on its 4 targets, while sharing also-known phrases in the prompt.
-        assertEquals(ep01.targetItemIds, plan.dueReviewItems.map { it.id })
-        assertTrue(plan.systemInstruction.contains("一杯"))
-        assertTrue(plan.systemInstruction.contains("冰的"))
-        assertTrue(plan.systemInstruction.contains("EVERY QUESTION MUST BE ANSWERABLE"))
-        assertTrue(plan.systemInstruction.contains("HELP & 'I FORGOT' ALWAYS COME FIRST"))
-        assertTrue(plan.systemInstruction.contains("NEVER speak 100% English"))
-
-        // Spontaneously speaking "一杯冰的" during Episode 1 credits both known skills in coldRecalls & FSRS.
-        val obs = director.observeUserTurn(
-            userTranscript = "一杯冰的。",
-            lastTutorTranscript = "对不起，今天只有冰的！",
-            onsetMs = 1_100,
-            nowMs = t0 + 20_000L,
-        )
-        assertEquals(0, obs.hud.auditorCatches)
-        assertNotNull(obs.evaluatedItem)
-        // 冰的 was primed in tutor transcript, 一杯 was unprimed -> 1 honest cold recall.
-        assertEquals(1, obs.hud.coldRecallsPassed)
-
-        val report = director.finishSession(sessionId = 22L, nowMs = t0 + 60_000L)
-        val updatedIds = report.updatedSkillItems.map { it.id }.toSet()
-        assertTrue("Expected spontaneous zh-CN:yi_bei credited in FSRS", "zh-CN:yi_bei" in updatedIds)
-        assertTrue("Expected spontaneous zh-CN:bing_de credited in FSRS", "zh-CN:bing_de" in updatedIds)
+    fun `Session 22 known reuse updates two skills but only the unprimed one earns independent credit`() {
+        val cafe = episode("zh_ep01_cafe_order")
+        val items = mandarin.map {
+            if (it.id in cafe.targetItemIds || it.targetScript in setOf("一杯", "冰的")) it.reviewed() else it
+        }
+        val call = DirectorCall(items, cafe, completed = 21)
+        assertEquals(cafe.targetItemIds, call.plan.dueReviewItems.map { it.id })
+        assertTrue(call.plan.systemInstruction.contains("一杯"))
+        assertTrue(call.plan.systemInstruction.contains("冰的"))
+        call.tutor(15_000, "对不起，今天只有冰的！")
+        val reuse = call.user(20_000, "一杯冰的。")
+        assertEquals(0, reuse.hud.auditorCatches)
+        assertNotNull(reuse.evaluatedItem)
+        assertEquals(1, reuse.hud.coldRecallsPassed)
+        assertEquals(0, reuse.hud.retrievalTurns)
+        val report = call.finish(60_000)
+        assertEquals(1, report.scorecard.outsidePlanReuseCount)
+        assertEquals(setOf("一杯", "冰的"), report.updatedSkillItems.map { it.targetScript }.toSet())
     }
 
     @Test
-    fun `Session 23 regression - bilingual meta questions quoting Hanzi or ending with Thank you never trigger L1 slip penalties`() {
-        val director = PedagogicalDirector(minimalPhonetics)
-        val knownItems = StarterCurriculum.seedItems()
-            .filter { it.id in setOf("zh-CN:wo_yao", "zh-CN:kafei", "zh-CN:xiexie") }
-            .map { it.copy(masteryStage = MasteryStage.CONSOLIDATING, lastReviewMs = 100L, dueAtMs = 200L) }
-        val t0 = 1_000_000L
-
-        val plan = director.planSession(
-            language = TargetLanguage.MANDARIN,
-            bridgeLanguage = BridgeLanguage.ENGLISH,
-            level = ProficiencyLevel.ZERO,
-            allItems = knownItems,
-            completedSessionCount = 22,
-            fallbackMemoryBlock = null,
-            nowMs = t0,
-        )
-        assertTrue(plan.systemInstruction.contains("VOCABULARY FENCE"))
-        assertTrue(plan.systemInstruction.contains("To say X, say Y"))
-
-        // Session 23 Turn 01: English question quoting untaught Hanzi -> must be classified as meta.
-        val quoteMeta = director.observeUserTurn("What does 欢迎光临 mean?", onsetMs = 1_100, nowMs = t0 + 5_000L)
-        assertEquals(0, quoteMeta.hud.auditorCatches)
-        assertNull(director.onTutorTurnComplete("It means Welcome!", nowMs = t0 + 7_000L).silentDirective)
-
-        // Session 23 Turn 29: Meta question followed by polite "Thank you." -> must NOT trigger xiexie L1 slip.
-        val politeMeta = director.observeUserTurn("How do I say 'no'? Thank you.", onsetMs = 1_100, nowMs = t0 + 15_000L)
-        assertEquals("Polite meta question must not trigger L1 slip", 0, politeMeta.hud.auditorCatches)
-        assertNull(director.onTutorTurnComplete("Say 不要，谢谢.", nowMs = t0 + 17_000L).silentDirective)
+    fun `Session 23 bilingual help with quoted Hanzi and polite closing is not a slip`() {
+        val call = DirectorCall(listOf("我要", "咖啡", "谢谢").map { skill(it).reviewed() }, completed = 22)
+        call.tutor(2_000, "Ready?")
+        val quote = call.user(5_000, "What does 欢迎光临 mean?", audio = true)
+        assertNull(quote.needsAsyncAudit)
+        assertNull(call.tutor(7_000, "It means Welcome!").silentDirective)
+        val polite = call.user(15_000, "How do I say 'no'? Thank you.", audio = true)
+        assertEquals(0, polite.hud.auditorCatches)
+        assertNull(call.tutor(17_000, "No means 不要.").silentDirective)
+        assertTrue(call.finish(18_000).updatedSkillItems.isEmpty())
     }
 
     @Test
-    fun `Session 24 regression - stale T0 echo releases after spacing floor, 3-char synonym is not recorded as 2-char contour, and no clue is meta`() {
-        val phonetics = MandarinPhoneticsEngine(
-            mapOf(
-                "面条" to "mian4 tiao2",
-                "不辣" to "bu4 la4",
-                "一碗" to "yi1 wan3",
-                "很好吃" to "hen3 hao3 chi1",
-                "不要" to "bu4 yao4",
-                "辣" to "la4",
-                "我要" to "wo3 yao4",
-            ),
-        )
-        val episodesFile = File("src/main/assets/episodes/zh-CN.json")
-        val ep05 = AssetEpisodeCatalog.parseEpisodesJson(episodesFile.readText())
-            .first { it.id == "zh_ep05_noodle_shop" }
+    fun `Session 24 stale echo releases after confirmed spacing and three-character synonym is not an isolated contour`() {
+        val noodles = episode("zh_ep05_noodle_shop")
+        val items = mandarin.map { if (it.targetScript in setOf("我要", "不要")) it.reviewed() else it }
+        val call = DirectorCall(items, noodles, completed = 23)
+        call.tutor(3_000, "Try 面条, noodles.")
+        call.user(10_000, "面条")
+        call.tutor(12_000, "The noodles are ready.")
+        call.user(15_000, "好。")
+        call.tutor(23_000, "How do you say I want noodles?")
+        call.user(28_000, "我要面条。")
+        call.tutor(30_000, "好！")
+        assertTrue(call.notes("unlock").isEmpty())
+        call.user(46_000, "好")
+        assertNotNull(call.tutor(48_000, "How spicy?").silentDirective)
+        assertTrue(call.notes("unlock").single().contains("item=zh-CN:bu_la"))
+        call.user(50_000, "好")
+        val second = call.tutor(53_000, "不辣 means not spicy.")
+        assertEquals(2, second.hud.introTurns)
+        val synonym = call.user(58_000, "不要辣。")
+        assertEquals("zh-CN:bu_yao", synonym.evaluatedItem?.id)
+        assertFalse(synonym.isContourComparable)
+        assertFalse(requireNotNull(call.tutor(60_000, "好的！").hud.activeProp).frictionTriggered)
+        val help = call.user(65_000, "I have no clue.")
+        assertEquals(0, help.hud.auditorCatches)
+        assertNull(call.tutor(67_000, "It means not spicy.").silentDirective)
 
-        val t0 = 100_000_000L
-        val allSkills = StarterCurriculum.seedItems()
-            .filter { it.languageCode == "zh-CN" }
-            .map { skill ->
-                if (skill.id in setOf("zh-CN:wo_yao", "zh-CN:bu_yao")) {
-                    skill.copy(masteryStage = MasteryStage.LEARNING, lastReviewMs = t0 - 86_400_000L, dueAtMs = t0 - 1_000L)
-                } else {
-                    skill
-                }
-            }
-
-        val director = PedagogicalDirector(phonetics)
-        val plan = director.planSession(
-            language = TargetLanguage.MANDARIN,
-            bridgeLanguage = BridgeLanguage.ENGLISH,
-            level = ProficiencyLevel.ZERO,
-            allItems = allSkills,
-            completedSessionCount = 23,
-            fallbackMemoryBlock = null,
-            nowMs = t0,
-            episode = ep05,
-        )
-        assertTrue(plan.systemInstruction.contains("opaque"))
-        assertTrue(plan.systemInstruction.contains("太棒了"))
-
-        // Echo 面条 -> cold recall 我要面条 -> unlock 不辣 at t0 + 30s.
-        director.observeUserTurn("面条", lastTutorTranscript = "Try 面条", onsetMs = 1_000, nowMs = t0 + 10_000L)
-        director.onTutorTurnComplete("How do you say I want noodles?", nowMs = t0 + 12_000L)
-        director.observeUserTurn("我要面条。", lastTutorTranscript = "How do you say I want noodles?", onsetMs = 1_200, nowMs = t0 + 28_000L)
-        val unlockBuLa = director.onTutorTurnComplete("好，一碗面条！", nowMs = t0 + 30_000L)
-        assertTrue(unlockBuLa.silentDirective?.contains("不辣") == true)
-
-        // Learner answers with valid 3-char synonym "不要辣。" instead of verbatim "不辣":
-        // must credit spontaneous bu_yao, MUST NOT mark 3-char "不要辣" as contour-comparable to 2-char "不要".
-        val synonymTurn = director.observeUserTurn("不要辣。", lastTutorTranscript = "要辣，还是不辣？", onsetMs = 1_100, nowMs = t0 + 45_000L)
-        assertEquals("zh-CN:bu_yao", synonymTurn.evaluatedItem?.id)
-        assertFalse("3-char '不要辣' must not be recorded as isolated 2-char '不要' contour", synonymTurn.isContourComparable)
-        // Friction triggers here (cold=3, unlocked=2).
-        director.onTutorTurnComplete("好的，不要辣！", nowMs = t0 + 47_000L)
-
-        // "I have no clue." must be treated as meta/help (no directive, no penalty).
-        val noClue = director.observeUserTurn("I have no clue.", onsetMs = 1_000, nowMs = t0 + 60_000L)
-        assertEquals(0, noClue.hud.auditorCatches)
-        assertNull(director.onTutorTurnComplete("It means twenty yuan.", nowMs = t0 + 62_000L).silentDirective)
-
-        // After >= 45s from bu_la's unlock (t0 + 30s + 46s = t0 + 76s) and >= 2 turns, T0 deadlock MUST release
-        // and unlock item #3 (一碗) cleanly!
-        director.observeUserTurn("好。", onsetMs = 900, nowMs = t0 + 76_000L)
-        val unlockYiWan = director.onTutorTurnComplete("好的！", nowMs = t0 + 78_000L)
-        assertTrue(
-            "Expected stale T0 bu_la lock to release and unlock 一碗, got: ${unlockYiWan.silentDirective}",
-            unlockYiWan.silentDirective?.contains("一碗") == true,
-        )
-        assertEquals("一碗", unlockYiWan.hud.activeTargetPhrase)
-
-        // Unattempted bu_la must NOT be falsely saved as practiced in finishSession().
-        val report = director.finishSession(sessionId = 24L, nowMs = t0 + 90_000L)
-        assertFalse("Unattempted zh-CN:bu_la must not be saved in FSRS", report.updatedSkillItems.any { it.id == "zh-CN:bu_la" })
+        // The noodles R2 callback may be due before the next unlock. It cannot deadlock the scene.
+        for (at in listOf(98_000L, 105_000L, 112_000L, 119_000L)) {
+            call.user(at - 2_000, "好。")
+            call.tutor(at, "好的！")
+            if (call.notes("unlock").any { it.contains("item=zh-CN:yi_wan") }) break
+        }
+        assertTrue(call.notes("unlock").any { it.contains("item=zh-CN:yi_wan") })
+        call.user(122_000, "好")
+        val third = call.tutor(124_000, "一碗 means one bowl.")
+        assertEquals("一碗", third.hud.activeTargetPhrase)
+        assertEquals(3, third.hud.introTurns)
+        val report = call.finish(125_000)
+        assertEquals(1, report.scorecard.independentTargetCount)
+        assertFalse(report.updatedSkillItems.any { it.targetScript == "不辣" })
     }
 
     @Test
-    fun `Session 25 regression - primed echo never re-arms duplicate callback, question words prompt ASK, and opaque Stage 0 turns trigger clarity guardrail`() {
-        val phonetics = MandarinPhoneticsEngine(
-            mapOf(
-                "你还好吗" to "ni3 hai2 hao3 ma5",
-                "我很累" to "wo3 hen3 lei4",
-                "为什么" to "wei4 shen2 me5",
-                "因为" to "yin1 wei4",
-            ),
-        )
-        val episodesFile = File("src/main/assets/episodes/zh-CN.json")
-        val ep03 = AssetEpisodeCatalog.parseEpisodesJson(episodesFile.readText())
-            .first { it.id == "zh_ep03_subway_checkin" }
-        val t0 = 100_000_000L
-        val items = StarterCurriculum.seedItems()
-            .filter { it.id in setOf("zh-CN:ni_hai_hao_ma", "zh-CN:wo_hen_lei", "zh-CN:weishenme", "zh-CN:yinwei") }
-            .map { it.copy(masteryStage = MasteryStage.LEARNING, lastReviewMs = t0 - 86_400_000L, dueAtMs = t0 - 1_000L) }
-
-        val director = PedagogicalDirector(phonetics)
-        director.planSession(
-            language = TargetLanguage.MANDARIN,
-            bridgeLanguage = BridgeLanguage.ENGLISH,
-            level = ProficiencyLevel.ZERO,
-            allItems = items,
-            completedSessionCount = 24,
-            fallbackMemoryBlock = null,
-            nowMs = t0,
-            episode = ep03,
-        )
-
-        // Two conversational turns -> callback #1 fires for wo_hen_lei (ni_hai_hao_ma already nudged at kickoff).
-        director.observeUserTurn("好的", onsetMs = 1_000, nowMs = t0 + 10_000L)
-        director.onTutorTurnComplete("好！ How are you feeling?", nowMs = t0 + 12_000L)
-        director.observeUserTurn("好的", onsetMs = 1_000, nowMs = t0 + 20_000L)
-        val cb1 = requireNotNull(director.onTutorTurnComplete("好的！ Let's grab coffee.", nowMs = t0 + 22_000L).silentDirective)
-        assertTrue("Expected callback for 我很累, got: $cb1", cb1.contains("我很累"))
-
-        // User echoes 我很累 after tutor primed it -> must NOT re-arm wo_hen_lei for a duplicate R1 callback.
-        director.observeUserTurn("我很累。", lastTutorTranscript = "Say 我很累.", onsetMs = 1_000, nowMs = t0 + 30_000L)
-        director.onTutorTurnComplete("辛苦了！ Rest is important.", nowMs = t0 + 32_000L)
-
-        // Next callback should move to 为什么 and explicitly prompt the tutor to invite the learner to ASK "why".
-        director.observeUserTurn("好的", onsetMs = 1_000, nowMs = t0 + 50_000L)
-        val cbWhy = requireNotNull(director.onTutorTurnComplete("好的！ Let's sit down.", nowMs = t0 + 52_000L).silentDirective)
-        assertTrue("Expected callback for 为什么, got: $cbWhy", cbWhy.contains("为什么"))
-        assertTrue("Question-word callback should instruct tutor to invite learner to ASK, got: $cbWhy", cbWhy.contains("ASK you 'why'"))
-
-        // Advance past callback cooldown and verify opaque pure-Mandarin tutor turn ("好的。那准备点单吗？")
-        // triggers Stage 0 clarity guardrail, while a known-only Mandarin turn ("我很好！你还好吗？") does not.
-        director.observeUserTurn("好的", onsetMs = 1_000, nowMs = t0 + 60_000L)
-        director.onTutorTurnComplete("我很好！ 你还好吗？", nowMs = t0 + 62_000L)
-        // Consume yinwei callback so Priority 5 is tested cleanly.
-        director.observeUserTurn("好的", onsetMs = 1_000, nowMs = t0 + 70_000L)
-        director.onTutorTurnComplete("好的！ Ready?", nowMs = t0 + 72_000L)
-        director.observeUserTurn("好的", onsetMs = 1_000, nowMs = t0 + 80_000L)
-        director.onTutorTurnComplete("好的！ Let's relax.", nowMs = t0 + 82_000L)
-
-        // Now tutor drifts into opaque untaught Mandarin with zero English gloss (Session 25 Turn 36).
-        director.observeUserTurn("好的", onsetMs = 1_000, nowMs = t0 + 95_000L)
-        val guardrail = requireNotNull(director.onTutorTurnComplete("好的。 那准备点单吗？", nowMs = t0 + 97_000L).silentDirective)
-        assertTrue("Expected Stage 0 clarity guardrail on opaque turn, got: $guardrail", guardrail.contains("Stage 0 clarity"))
-
-        // Bilingual turn with gloss must NOT trigger guardrail.
-        director.observeUserTurn("好的", onsetMs = 1_000, nowMs = t0 + 105_000L)
-        director.onTutorTurnComplete("好的！ Ready to order?", nowMs = t0 + 107_000L)
-        director.observeUserTurn("好的", onsetMs = 1_000, nowMs = t0 + 115_000L)
-        assertNull(director.onTutorTurnComplete("我很好！ 你还好吗？", nowMs = t0 + 117_000L).silentDirective)
+    fun `Session 25 callback applies to the next tutor reply and an echo cannot rearm it before the why question`() {
+        val subway = episode("zh_ep03_subway_checkin")
+        val call = DirectorCall(mandarin.filter { it.id in subway.targetItemIds }.map { it.reviewed() }, subway, completed = 24)
+        call.tutor(2_000, "Ask me if I am okay.")
+        call.user(10_000, "好的")
+        call.tutor(12_000, "好！ How are you feeling?")
+        call.user(20_000, "好的")
+        val cue = call.tutor(22_000, "好的！ Let's sit down.")
+        assertNotNull(cue.silentDirective)
+        assertTrue(call.notes("callback").single().contains("item=zh-CN:wo_hen_lei"))
+        assertEquals("你还好吗", cue.hud.activeTargetPhrase)
+        val beforeCue = call.user(25_000, "我累", audio = true)
+        assertNull(beforeCue.needsAsyncAudit)
+        assertEquals(0, beforeCue.hud.auditorCatches)
+        val answer = call.tutor(27_000, "Say 我很累.")
+        assertEquals("我很累", answer.hud.activeTargetPhrase)
+        val echo = call.user(30_000, "我很累。")
+        assertEquals(0, echo.hud.retrievalTurns)
+        call.tutor(32_000, "好！ Rest is important.")
+        call.user(50_000, "好的")
+        call.tutor(52_000, "好的！ Let's sit down.")
+        val callbacks = call.notes("callback")
+        assertEquals(1, callbacks.count { it.contains("item=zh-CN:wo_hen_lei") })
+        assertTrue(callbacks.any { it.contains("item=zh-CN:weishenme") && it.contains("role=ask") })
+        call.user(55_000, "好")
+        call.tutor(57_000, "I ran home. Ask me why!")
+        assertEquals(1, call.user(61_000, "为什么？").hud.retrievalTurns)
+        val opaque = call.tutor(63_000, "好的。那准备点单吗？")
+        assertNotNull(opaque.silentDirective)
+        assertEquals(1, call.notes("stage0_guardrail").size)
+        call.user(70_000, "好的")
+        call.tutor(72_000, "好的！ Ready to order?")
+        call.user(80_000, "好的")
+        call.tutor(82_000, "我很累！你还好吗？")
+        assertEquals(1, call.notes("stage0_guardrail").size)
+        assertEquals(1, call.notes("callback").count { it.contains("item=zh-CN:wo_hen_lei") })
     }
 }

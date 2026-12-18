@@ -58,6 +58,28 @@ class MandarinPhoneticsEngineTest {
     }
 
     @Test
+    fun `matching units normalize marked or numbered Pinyin without losing clause boundaries`() {
+        val engine = MandarinPhoneticsEngine(emptyMap())
+
+        assertEquals(
+            listOf("ni", "hao", "", "xi", "an", "lü", "lü", "lü", "", "我", "yao", "coffee"),
+            engine.matchingUnits("NI\u030cHǍO，xi1an1 lǜ lv4 lu:4。我 yào coffee!"),
+        )
+        assertEquals(listOf("xi", "an"), engine.matchingUnits("Xī’ān"))
+        assertEquals(listOf("xian"), engine.matchingUnits("xiān"))
+        assertEquals(listOf("我", "", "要"), engine.matchingUnits("我。要"))
+    }
+
+    @Test
+    fun `matching readings keep the written polyphone and the complete syllables`() {
+        val engine = MandarinPhoneticsEngine(mapOf("还" to "huan2", "好" to "hao3"))
+
+        assertEquals(listOf("hai", "hao"), engine.matchingReading("还好", "háihǎo"))
+        assertEquals(listOf("ka", "fei"), engine.matchingReading("咖啡", "kāfēi"))
+        assertTrue(engine.matchingReading("咖啡", "coffeekafei").isEmpty())
+    }
+
+    @Test
     fun `prefers conversational polyphones and attaches punctuation to word-level chunks`() {
         val engine = loadRealEngine()
 

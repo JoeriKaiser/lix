@@ -19,7 +19,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -38,8 +37,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.lix.app.domain.model.CallDebriefSummary
-import com.lix.app.domain.model.MasteryStage
 import com.lix.app.domain.model.PlacementResult
+import com.lix.app.domain.model.SessionScorecard
 import com.lix.app.domain.model.SkillUpdateSummary
 import com.lix.app.ui.theme.LixColors
 import java.util.Locale
@@ -75,64 +74,35 @@ fun DebriefScreen(
                     color = LixColors.TextPrimary,
                     modifier = Modifier.semantics { heading() },
                 )
+                if (debrief.episodeId != null) {
+                    debrief.episodeCompleted?.let { completed ->
+                        Text(
+                            text = if (completed) {
+                                "Episode completed"
+                            } else {
+                                "Practice saved. Episode not completed in this call."
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            color = LixColors.Jade,
+                        )
+                    }
+                }
+                val unit = if (debrief.durationSeconds == 1) "second" else "seconds"
                 Text(
-                    text = "${debrief.durationSeconds} seconds of live speaking",
+                    text = "Call duration: ${debrief.durationSeconds} $unit",
                     style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
                     color = LixColors.TextSecondary,
                 )
             }
         }
 
-        if (debrief.crossSessionColdWins > 0) {
-            item(key = "cold_wins") {
-                val winWord = if (debrief.crossSessionColdWins == 1) "phrase" else "phrases"
-                Surface(
-                    color = LixColors.JadeContainer,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(16.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.CheckCircle,
-                            contentDescription = null,
-                            tint = LixColors.Jade,
-                            modifier = Modifier.size(22.dp),
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(
-                            text = "Recalled ${debrief.crossSessionColdWins} $winWord cold from an earlier day.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = LixColors.Jade,
-                        )
-                    }
-                }
-            }
-        }
-
         item(key = "scorecard") {
-            val sc = debrief.scorecard
-            val ratio = String.format(Locale.US, "%.1f:1", sc.retrievalToIntroRatio)
-            val floorPct = "${(sc.userFloorShare * 100f).toInt()}%"
             Surface(
                 color = LixColors.Surface,
                 shape = RoundedCornerShape(18.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 16.dp, horizontal = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                ) {
-                    MetricColumn("${sc.newItemsCount}/${sc.maxNewItemsBudget}", "New", Modifier.weight(1f))
-                    MetricColumn(ratio, "Recall", Modifier.weight(1f))
-                    MetricColumn(floorPct, "Talk time", Modifier.weight(1f))
-                    MetricColumn("${sc.coldRecallsPassed}", "Cold wins", Modifier.weight(1f))
-                }
+                ScorecardSummary("Your practice", debrief.scorecard)
             }
         }
 
@@ -214,19 +184,35 @@ fun DebriefScreen(
         }
 
         item(key = "actions") {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                Button(
+                    onClick = onDone,
+                    interactionSource = doneInteraction,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = LixColors.Jade,
+                        contentColor = LixColors.Background,
+                    ),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .pressScale(doneInteraction),
+                ) {
+                    Text("Done", style = MaterialTheme.typography.labelLarge)
+                }
+
                 OutlinedButton(
                     onClick = onPracticeAgain,
                     interactionSource = replayInteraction,
                     border = BorderStroke(1.dp, LixColors.Border),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
-                        .weight(1f)
+                        .fillMaxWidth()
                         .heightIn(min = 52.dp)
                         .pressScale(replayInteraction),
                 ) {
@@ -238,22 +224,6 @@ fun DebriefScreen(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Practice again", color = LixColors.TextPrimary)
-                }
-
-                Button(
-                    onClick = onDone,
-                    interactionSource = doneInteraction,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = LixColors.Jade,
-                        contentColor = LixColors.Background,
-                    ),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 52.dp)
-                        .pressScale(doneInteraction),
-                ) {
-                    Text("Done", style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
@@ -341,27 +311,64 @@ fun PlacementResultScreen(
 }
 
 @Composable
-private fun MetricColumn(
-    value: String,
-    label: String,
-    modifier: Modifier = Modifier,
-) {
+internal fun ScorecardSummary(title: String, card: SessionScorecard) {
+    val legacy = card.scoringVersion < 2
+    val ratio = card.retrievalToIntroRatio
     Column(
-        modifier = modifier,
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+        modifier = Modifier.padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
-            text = value,
-            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
-            color = LixColors.TextPrimary,
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            color = LixColors.Jade,
+            modifier = Modifier.semantics { heading() },
         )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = LixColors.TextSecondary,
-        )
+        if (legacy) {
+            Text(
+                text = "Earlier scoring method. This call did not separate independent recall from practice with help.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = LixColors.TextSecondary,
+            )
+            ScoreLine("Recorded recall turns: ${card.retrievalTurns}")
+            ScoreLine("Recorded cold recalls (unverified): ${card.coldRecallsPassed}")
+            ScoreLine("Recorded introductions: ${card.introTurns}")
+        } else {
+            val planned = card.plannedTargetCount
+            val independent = card.independentTargetCount
+            if (planned != null && independent != null) {
+                ScoreLine("Planned phrases used on your own: $independent of $planned")
+            } else {
+                ScoreLine("Planned phrases: ${planned ?: "Unavailable"}")
+                ScoreLine("Planned phrases used on your own: ${independent ?: "Unavailable"}")
+            }
+            ScoreLine("Independent recall turns: ${card.retrievalTurns}")
+            ScoreLine("Turns with help: ${card.assistedTurns ?: "Unavailable"}")
+            ScoreLine("Phrases reused on your own outside the plan: ${card.outsidePlanReuseCount ?: "Unavailable"}")
+            ScoreLine("Verified cold recalls: ${card.coldRecallsPassed}")
+            ScoreLine("Verified recalls across calls: ${card.crossSessionWins ?: "Unavailable"}")
+            if (ratio == null) {
+                ScoreLine("No confirmed introductions")
+            } else {
+                ScoreLine("New phrases introduced: ${card.introTurns}")
+            }
+        }
+        if (ratio != null) {
+            val label = if (legacy) "Recorded recall turns per introduction" else "Recall turns per introduction"
+            ScoreLine(String.format(Locale.getDefault(), "%s: %.1f to 1", label, ratio))
+        }
+        val share = card.userFloorShare?.let { String.format(Locale.getDefault(), "%.0f%%", it * 100f) }
+        ScoreLine("Your share of speaking time: ${share ?: "Unavailable"}")
     }
+}
+
+@Composable
+private fun ScoreLine(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+        color = LixColors.TextPrimary,
+    )
 }
 
 @Composable

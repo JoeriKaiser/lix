@@ -20,7 +20,7 @@ import java.util.Base64
  * Tier 2 side-channel turn auditor backed by gemini-flash-lite-latest (~0.8-1.2 s) with
  * automatic fallback to gemini-3.5-flash-lite.
  *
- * When raw 16 kHz turn PCM is supplied, runs a strictly blind verbatim multimodal transcription
+ * Requires raw 16 kHz turn PCM and runs a strictly blind verbatim multimodal transcription
  * (never mentioning the expected target phrase in the prompt, preventing confirmation hallucination)
  * so [com.lix.app.pedagogy.PedagogicalDirector] can deterministically verify whether streaming ASR
  * dropped a syllable or the learner genuinely omitted it.
@@ -38,34 +38,16 @@ class GeminiTurnAuditor(
         learnerTranscript: String,
         turnAudioPcm16k: ByteArray?,
     ): TurnAuditVerdict? = withContext(Dispatchers.IO) {
-        if (apiKey.isBlank()) return@withContext null
-
-        if (turnAudioPcm16k != null && turnAudioPcm16k.size >= TurnAudioBuffer.MIN_AUDITABLE_BYTES) {
-            return@withContext runBlindAudioAudit(
-                apiKey = apiKey,
-                language = language,
-                bridgeLanguage = bridgeLanguage,
-                asrTranscript = learnerTranscript,
-                pcm16k = turnAudioPcm16k,
-            )
+        if (apiKey.isBlank() || turnAudioPcm16k == null || turnAudioPcm16k.size < TurnAudioBuffer.MIN_AUDITABLE_BYTES) {
+            return@withContext null
         }
-
-        if (learnerTranscript.isBlank()) return@withContext null
-        runTextFallbackAudit(
-            apiKey = apiKey,
-            language = language,
-            bridgeLanguage = bridgeLanguage,
-            expectedPhrase = expectedPhrase,
-            expectedPhonetic = expectedPhonetic,
-            learnerTranscript = learnerTranscript,
-        )
+        runBlindAudioAudit(apiKey, language, bridgeLanguage, turnAudioPcm16k)
     }
 
     private fun runBlindAudioAudit(
         apiKey: String,
         language: TargetLanguage,
         bridgeLanguage: BridgeLanguage,
-        asrTranscript: String,
         pcm16k: ByteArray,
     ): TurnAuditVerdict? {
         val wavBytes = WavEncoder.encodePcm16kMono(pcm16k)
@@ -114,72 +96,28 @@ class GeminiTurnAuditor(
             }
         }
 
-        val response = restClient.generateJsonContent(apiKey, payload, TAG) ?: return null
+        Log.i(TAG, "Blind audio audit started")
+        val response = restClient.generateJsonContent(apiKey, payload, TAG) ?: run {
+            Log.i(TAG, "Blind audio result status=unavailable")
+            return null
+        }
         return try {
             val dto = restClient.json.decodeFromString(BlindAudioDto.serializer(), response.cleanedJsonText)
             val normalized = if (dto.speechDetected) normalizeCjkSpacing(dto.transcript.trim()) else ""
-            Log.i(TAG, "Blind audio audit (${response.modelId}): speech=${dto.speechDetected}, heard='$normalized' (asr='$asrTranscript')")
+            val status = when {
+                !dto.speechDetected -> "no_speech"
+                normalized.isEmpty() -> "empty_transcript"
+                else -> "transcribed"
+            }
+            Log.i(TAG, "Blind audio result model=${response.modelId} status=$status")
+            if (normalized.isEmpty()) return null
             TurnAuditVerdict(
                 passed = false,
                 heardTranscript = normalized,
                 fromAudio = true,
             )
         } catch (e: Exception) {
-            Log.w(TAG, "Blind audio audit JSON parse failed: ${e.message}")
-            null
-        }
-    }
-
-    private fun runTextFallbackAudit(
-        apiKey: String,
-        language: TargetLanguage,
-        bridgeLanguage: BridgeLanguage,
-        expectedPhrase: String,
-        expectedPhonetic: String,
-        learnerTranscript: String,
-    ): TurnAuditVerdict? {
-        val prompt = """
-            You are a strict ${language.displayName} spoken-language auditor.
-            Compare the learner's transcribed turn against the expected target phrase.
-            Return ONLY valid JSON: {"passed": boolean, "missingElement": "string", "correctionHint": "string"}.
-
-            Rules:
-            - passed = true ONLY if the learner produced the full target phrase accurately without dropping key syllables/words.
-            - If a syllable or word was omitted (e.g. 你好吗 instead of 你还好吗), set passed = false, put the omitted piece in missingElement, and give a 1-sentence prompt-first hint in ${bridgeLanguage.displayName}.
-            - Ignore punctuation differences.
-
-            Expected phrase: $expectedPhrase ($expectedPhonetic)
-            Learner transcript: $learnerTranscript
-        """.trimIndent()
-
-        val payload = buildJsonObject {
-            putJsonArray("contents") {
-                add(
-                    buildJsonObject {
-                        put("role", "user")
-                        putJsonArray("parts") {
-                            add(buildJsonObject { put("text", prompt) })
-                        }
-                    },
-                )
-            }
-            putJsonObject("generationConfig") {
-                put("responseMimeType", "application/json")
-                put("temperature", 0.0)
-            }
-        }
-
-        val response = restClient.generateJsonContent(apiKey, payload, TAG) ?: return null
-        return try {
-            val dto = restClient.json.decodeFromString(TextAuditDto.serializer(), response.cleanedJsonText)
-            TurnAuditVerdict(
-                passed = dto.passed,
-                missingElement = dto.missingElement.trim(),
-                correctionHint = dto.correctionHint.trim(),
-                fromAudio = false,
-            )
-        } catch (e: Exception) {
-            Log.w(TAG, "Tier 2 text audit parse failed: ${e.message}")
+            Log.w(TAG, "Blind audio result model=${response.modelId} status=invalid_response error=${e.javaClass.simpleName}")
             null
         }
     }
@@ -188,13 +126,6 @@ class GeminiTurnAuditor(
     private data class BlindAudioDto(
         val speechDetected: Boolean = false,
         val transcript: String = "",
-    )
-
-    @Serializable
-    private data class TextAuditDto(
-        val passed: Boolean = true,
-        val missingElement: String = "",
-        val correctionHint: String = "",
     )
 
     companion object {

@@ -2,6 +2,7 @@ package com.lix.app.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -58,10 +59,8 @@ fun HistoryBottomSheet(
         containerColor = LixColors.Surface,
     ) {
         LazyColumn(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 32.dp),
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
             item {
@@ -75,28 +74,12 @@ fun HistoryBottomSheet(
 
             latestScorecard?.let { card ->
                 item {
-                    val floorPct = (card.userFloorShare * 100f).toInt()
-                    val ratioStr = String.format(Locale.US, "%.1f:1", card.retrievalToIntroRatio)
                     Surface(
                         color = LixColors.SurfaceElevated,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                text = "Last call",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = LixColors.Jade,
-                            )
-                            Text(
-                                text = "${card.newItemsCount}/${card.maxNewItemsBudget} new · $ratioStr recall ratio · $floorPct% talk share · ${card.coldRecallsPassed} cold recalls",
-                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                                color = LixColors.TextSecondary,
-                            )
-                        }
+                        ScorecardSummary("Latest scored call", card)
                     }
                 }
             }
@@ -202,6 +185,7 @@ fun HistoryBottomSheet(
                     text = "Recent calls (${sessions.size})",
                     style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
                     color = LixColors.TextPrimary,
+                    modifier = Modifier.semantics { heading() },
                 )
             }
 
@@ -226,15 +210,17 @@ fun HistoryBottomSheet(
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 Text(
                                     text = formatter.format(Date(session.startedAtMs)),
+                                    modifier = Modifier.weight(1f),
                                     style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                                     color = LixColors.Jade,
                                 )
                                 Text(
-                                    text = "${session.entries.size} turns",
+                                    text = "Transcript entries: ${session.entries.size}",
+                                    modifier = Modifier.weight(1f),
                                     style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                                     color = LixColors.TextSecondary,
                                 )

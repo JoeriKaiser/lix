@@ -1,6 +1,7 @@
 package com.lix.app.phonetics
 
 import java.io.BufferedReader
+import java.text.Normalizer
 
 data class MandarinSyllable(
     val hanzi: String,
@@ -117,6 +118,80 @@ class MandarinPhoneticsEngine(
             .joinToString(" ") { stripToneMarks(it.basePinyin).lowercase() }
     }
 
+    /**
+     * Keep Hanzi literal and split Pinyin only when the entire written word can be syllabified.
+     * Empty units separate clauses. Non-Pinyin words remain as one opaque unit.
+     */
+    internal fun matchingUnits(text: String): List<String> {
+        val normalized = stripToneMarks(Normalizer.normalize(text.lowercase(), Normalizer.Form.NFC))
+            .replace("u:", "ü").replace('v', 'ü')
+        return buildList {
+            var boundary = false
+            for (match in MATCH_UNIT.findAll(normalized)) {
+                val word = match.value
+                if (word[0].isWhitespace()) continue
+                if (!word[0].isLetterOrDigit()) {
+                    if (word.length == 1 && word[0] in "'’-" &&
+                        normalized.getOrNull(match.range.first - 1)?.let { it in 'a'..'z' || it in "ü012345" } == true &&
+                        normalized.getOrNull(match.range.last + 1)?.let { it in 'a'..'z' || it == 'ü' } == true
+                    ) continue
+                    boundary = isNotEmpty()
+                    continue
+                }
+                if (boundary) add("")
+                boundary = false
+                if (word[0].isCjkIdeograph() || !appendPinyinSyllables(word, this)) add(word)
+            }
+        }
+    }
+
+    internal fun isPinyinSyllable(unit: String): Boolean = unit in PINYIN_SYLLABLES
+
+    /** Align the authored pronunciation with the Hanzi, using the lexicon to resolve ambiguity. */
+    internal fun matchingReading(hanzi: String, phonetic: String): List<String> {
+        val written = matchingUnits(phonetic)
+        if (written.isEmpty()) return emptyList()
+        if (written.size == hanzi.length && written.all(::isPinyinSyllable)) return written
+        val known = segmentHanziIntoWords(hanzi).flatMap { word ->
+            word.map { it.rawBase.replace('v', 'ü') }
+        }
+        return known.takeIf {
+            it.all(::isPinyinSyllable) && it.joinToString("") == written.joinToString("")
+        }.orEmpty()
+    }
+
+    private fun appendPinyinSyllables(word: String, destination: MutableList<String>): Boolean {
+        if (isPinyinSyllable(word)) {
+            destination.add(word)
+            return true
+        }
+        if (word.length < 2 || word.any { it !in 'a'..'z' && it !in "ü012345" }) return false
+
+        // Keep the longest legal syllable that leaves a complete suffix. An apostrophe or
+        // a preceding tone digit is required before a vowel-initial syllable inside a word.
+        val syllableEnds = IntArray(word.length)
+        for (start in word.indices.reversed()) {
+            if (start > 0 && word[start] in "aoe" && !word[start - 1].isDigit()) continue
+            for (end in minOf(start + 6, word.length) downTo start + 1) {
+                val next = if (word.getOrNull(end)?.isDigit() == true) end + 1 else end
+                if ((next == word.length || syllableEnds[next] != 0) &&
+                    isPinyinSyllable(word.substring(start, end))
+                ) {
+                    syllableEnds[start] = end
+                    break
+                }
+            }
+        }
+        if (syllableEnds[0] == 0) return false
+        var start = 0
+        while (start < word.length) {
+            val end = syllableEnds[start]
+            destination.add(word.substring(start, end))
+            start = if (word.getOrNull(end)?.isDigit() == true) end + 1 else end
+        }
+        return true
+    }
+
     private fun segmentHanziIntoWords(run: String): List<List<RawSyllable>> {
         val words = mutableListOf<List<RawSyllable>>()
         var idx = 0
@@ -216,6 +291,33 @@ class MandarinPhoneticsEngine(
     }
 
     companion object {
+        private val MATCH_UNIT = Regex("""[\u4e00-\u9fff]|[\p{IsLatin}\p{M}\p{N}]+|[^\s]""")
+        private val PINYIN_SYLLABLES = """
+            a ai an ang ao ba bai ban bang bao bei ben beng bi bian biao bie bin bing bo bu
+            pa pai pan pang pao pei pen peng pi pian piao pie pin ping po pou pu
+            ma mai man mang mao me mei men meng mi mian miao mie min ming miu mo mou mu
+            fa fan fang fei fen feng fo fou fu
+            da dai dan dang dao de dei den deng di dia dian diao die ding diu dong dou du duan dui dun duo
+            ta tai tan tang tao te teng ti tian tiao tie ting tong tou tu tuan tui tun tuo
+            na nai nan nang nao ne nei nen neng ni nian niang niao nie nin ning niu nong nou nu nuan nuo nü nüe
+            la lai lan lang lao le lei leng li lia lian liang liao lie lin ling liu lo long lou lu luan lun luo lü lüe
+            ga gai gan gang gao ge gei gen geng gong gou gu gua guai guan guang gui gun guo
+            ka kai kan kang kao ke kei ken keng kong kou ku kua kuai kuan kuang kui kun kuo
+            ha hai han hang hao he hei hen heng hong hou hu hua huai huan huang hui hun huo
+            ji jia jian jiang jiao jie jin jing jiong jiu ju juan jue jun
+            qi qia qian qiang qiao qie qin qing qiong qiu qu quan que qun
+            xi xia xian xiang xiao xie xin xing xiong xiu xu xuan xue xun
+            zha zhai zhan zhang zhao zhe zhei zhen zheng zhi zhong zhou zhu zhua zhuai zhuan zhuang zhui zhun zhuo
+            cha chai chan chang chao che chen cheng chi chong chou chu chua chuai chuan chuang chui chun chuo
+            sha shai shan shang shao she shei shen sheng shi shou shu shua shuai shuan shuang shui shun shuo
+            ran rang rao re ren reng ri rong rou ru rua ruan rui run ruo
+            za zai zan zang zao ze zei zen zeng zi zong zou zu zuan zui zun zuo
+            ca cai can cang cao ce cen ceng ci cong cou cu cuan cui cun cuo
+            sa sai san sang sao se sen seng si song sou su suan sui sun suo
+            ya yan yang yao ye yi yin ying yo yong you yu yuan yue yun
+            wa wai wan wang wei wen weng wo wu e ei en eng er o ou
+        """.trim().split(Regex("\\s+")).toHashSet()
+
         fun fromReader(reader: BufferedReader): MandarinPhoneticsEngine {
             val map = HashMap<String, String>(30_000)
             reader.forEachLine { line ->

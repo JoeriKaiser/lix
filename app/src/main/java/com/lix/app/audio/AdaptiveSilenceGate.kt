@@ -1,6 +1,7 @@
 package com.lix.app.audio
 
 import com.lix.app.domain.model.AudioConfig
+import java.util.function.LongSupplier
 
 /**
  * Thread-safe, allocation-free adaptive energy VAD / silence gate for 20 ms PCM frames.
@@ -15,6 +16,7 @@ class AdaptiveSilenceGate(
     hangoverFrames: Int = DEFAULT_HANGOVER_FRAMES,
     private val minSpeechRms: Float = DEFAULT_MIN_SPEECH_RMS,
     private val noiseMultiplier: Float = DEFAULT_NOISE_MULTIPLIER,
+    private val nanoTime: LongSupplier = LongSupplier(System::nanoTime),
 ) {
     private val lock = Any()
     private val ringCapacity = preRollFrames.coerceAtLeast(1)
@@ -32,6 +34,20 @@ class AdaptiveSilenceGate(
     var gatedFrameCount: Long = 0L
         private set
 
+    @Volatile
+    private var voicedSamples = 0L
+
+    @Volatile
+    private var speechStartNanos = NO_ONSET
+
+    /** Session total of speech-positive samples only. Neither pre-roll nor hangover adds time. */
+    val voicedMs: Long
+        get() = voicedSamples * 1_000L / AudioConfig.INPUT_SAMPLE_RATE_HZ
+
+    /** Monotonic start estimate for the frame that opened the gate, retained through silence. */
+    val lastSpeechStartNanos: Long?
+        get() = speechStartNanos.takeUnless { it == NO_ONSET }
+
     /**
      * Adjusts hangover duration in milliseconds to match the learner's tapering stage
      * (e.g. 1,400 ms at Stage 0 down to 700 ms at Stage 3+).
@@ -43,18 +59,28 @@ class AdaptiveSilenceGate(
 
     fun currentHangoverFrames(): Int = configuredHangoverFrames
 
-    fun reset() {
-        synchronized(lock) {
-            ringHead = 0
-            ringCount = 0
-            noiseFloor = INITIAL_NOISE_FLOOR
-            remainingHangover = 0
-            gatedFrameCount = 0L
-        }
+    /** Clear pre-roll and onset on a stream interruption without losing session speech time. */
+    fun reset() = synchronized(lock) {
+        resetStreamLocked()
+    }
+
+    fun resetForSession() = synchronized(lock) {
+        resetStreamLocked()
+        voicedSamples = 0L
+    }
+
+    private fun resetStreamLocked() {
+        ringHead = 0
+        ringCount = 0
+        noiseFloor = INITIAL_NOISE_FLOOR
+        remainingHangover = 0
+        gatedFrameCount = 0L
+        speechStartNanos = NO_ONSET
     }
 
     /**
-     * Evaluates one 20 ms PCM frame. Invokes [emit] for every frame that should be transmitted
+     * Evaluates one PCM frame of at most [AudioConfig.INPUT_FRAME_BYTES] bytes.
+     * Invokes [emit] for every frame that should be transmitted
      * (including pre-roll frames when transitioning from silence into speech), and invokes
      * [onStreamEnded] exactly once when the hangover window closes back into silence.
      */
@@ -73,6 +99,12 @@ class AdaptiveSilenceGate(
             val isSpeech = rms >= threshold
 
             if (isSpeech) {
+                val samples = length / (AudioConfig.BYTES_PER_SAMPLE * AudioConfig.CHANNEL_COUNT)
+                if (remainingHangover == 0) {
+                    // Blocking AudioRecord reads return at the end of the frame.
+                    speechStartNanos = nanoTime.asLong - samples * 1_000_000_000L / AudioConfig.INPUT_SAMPLE_RATE_HZ
+                }
+                voicedSamples += samples
                 if (remainingHangover == 0 && ringCount > 0) {
                     var idx = ringHead
                     for (i in 0 until ringCount) {
@@ -120,17 +152,13 @@ class AdaptiveSilenceGate(
             ringHead = (ringHead + 1) % ringCapacity
             idx
         }
-        var target = ringBuffers[writeIdx]
-        if (target.size < length) {
-            target = ByteArray(length)
-            ringBuffers[writeIdx] = target
-        }
-        System.arraycopy(frame, 0, target, 0, length)
+        System.arraycopy(frame, 0, ringBuffers[writeIdx], 0, length)
         ringLengths[writeIdx] = length
     }
 
     companion object {
-        private const val FRAME_DURATION_MS = 20
+        private const val NO_ONSET = Long.MIN_VALUE
+        private const val FRAME_DURATION_MS = AudioConfig.INPUT_FRAME_DURATION_MS
         private const val DEFAULT_PRE_ROLL_FRAMES = 15   // 300 ms
         private const val DEFAULT_HANGOVER_FRAMES = 35   // 700 ms default
         private const val MIN_HANGOVER_FRAMES = 35       // 700 ms (Stage 3+)

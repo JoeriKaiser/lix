@@ -39,10 +39,12 @@ import com.lix.app.pedagogy.PlannedSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -54,6 +56,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.function.LongSupplier
 
 /**
  * Coordinates the full-duplex voice immersion session across:
@@ -82,19 +85,27 @@ class VoiceSessionController(
     private val onNonFatalError: (operation: String, error: Throwable) -> Unit = { _, _ -> },
     dispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val audioLifecycleDispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1),
+    private val monotonicNanos: () -> Long = System::nanoTime,
+    private val onTelemetry: (String) -> Unit = {},
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
-    private val nextEntryId = AtomicLong(1L)
+    private val controlLock = Any()
+    private var nextEntryId = 1L
     private val sessionTokenGen = AtomicLong(0L)
 
     private val mutedFlag = AtomicBoolean(false)
     private val focusPausedFlag = AtomicBoolean(false)
     private val transportReady = AtomicBoolean(false)
     private val silenceGateEnabledFlag = AtomicBoolean(preferences.isSilenceGateEnabled())
-    private val silenceGate = AdaptiveSilenceGate()
+    private val silenceGate = AdaptiveSilenceGate(nanoTime = LongSupplier { monotonicNanos() })
     private val userSpeakingFlag = AtomicBoolean(false)
     private val turnAudioBuffer = TurnAudioBuffer()
     private val turnRecordingRingBuffer = TurnRecordingRingBuffer()
+    private val emitCapturedFrame: (ByteArray, Int) -> Unit = { frame, length ->
+        turnAudioBuffer.append(frame, length)
+        transport.sendAudio(frame, length)
+    }
+    private val endCapturedStream: () -> Unit = transport::sendAudioStreamEnd
 
     private val _callState = MutableStateFlow<CallState>(CallState.Idle)
     val callState: StateFlow<CallState> = _callState.asStateFlow()
@@ -133,6 +144,8 @@ class VoiceSessionController(
 
     private var eventJob: Job? = null
     private var reconnectJob: Job? = null
+    private var teardownJob: Job? = null
+    private var persistJob: Job? = null
     private var activeConfig: VoiceSessionConfig? = null
     private var activePlan: PlannedSession? = null
     private var isPlacementMode: Boolean = false
@@ -145,15 +158,28 @@ class VoiceSessionController(
     private var isResuming = false
     private var reconnectAttempts = 0
 
-    // Speech floor & onset latency telemetry
-    private var lastTutorTurnCompleteAtMs: Long = 0L
-    private var currentUserSpeechStartMs: Long = 0L
-    private var currentTutorSpeechStartMs: Long = 0L
-    private var pendingUserTurnOnsetMs: Int = 0
-    private val currentUserTurnBuffer = StringBuilder()
-    private val currentTutorTurnBuffer = StringBuilder()
-    private var currentUserTranscriptEntryId: Long? = null
-    private var lastCompletedTutorTranscript: String = ""
+    private var timing: CallTiming? = null
+    private var connectedThisCall = false
+    private var tutorInProgress = false
+    private var tutorCompletionPending = false
+    private var tutorInterrupted = false
+    private var tutorOutputWasInaudible = false
+    private var tutorTranscriptEntryId: Long? = null
+    private var lastTutorDelta: String? = null
+    private var nextTutorContext = TutorContext()
+    private var learnerTurn: LearnerTurn? = null
+    private val deferredHintItems = linkedSetOf<String>()
+
+    private data class TutorContext(val text: String = "", val complete: Boolean = false)
+
+    private class LearnerTurn(
+        var context: TutorContext,
+        var overlapsPriorTutor: Boolean,
+    ) {
+        var entryId: Long? = null
+        var lastDelta: String? = null
+        var vadEnded = false
+    }
 
     init {
         scope.launch {
@@ -182,18 +208,19 @@ class VoiceSessionController(
         language: TargetLanguage,
         level: ProficiencyLevel,
         episode: EpisodeDefinition? = null,
-    ) {
+    ): Unit = synchronized(controlLock) {
         if (_callState.value is CallState.Connecting || _callState.value is CallState.Active) {
-            return
+            return@synchronized
         }
 
         val apiKey = preferences.getApiKey().trim()
         if (apiKey.isEmpty()) {
             _callState.value = CallState.Error("Add your Gemini API key in Settings first.")
-            return
+            return@synchronized
         }
 
         val mySessionToken = beginCommonSessionSetup(language, level, placement = false)
+        val previousTeardown = teardownJob
 
         eventJob = scope.launch {
             val allSkills = runLogged("load skill items") { repository.getSkillItems(language) }.orEmpty()
@@ -202,55 +229,48 @@ class VoiceSessionController(
             val memoryBlock = structuredMemory?.takeIf { it.isNotEmpty() }?.formatForPrompt()
                 ?: runLogged("load latest summary") { repository.getLatestSummary(language) }
 
-            if (sessionTokenGen.get() != mySessionToken) return@launch
-
-            val plan = director.planSession(
-                language = language,
-                bridgeLanguage = activeBridge,
-                level = level,
-                allItems = allSkills,
-                completedSessionCount = sessionCount,
-                fallbackMemoryBlock = memoryBlock,
-                nowMs = sessionStartedAtMs,
-                episode = episode,
-            )
-            activePlan = plan
-            silenceGate.setHangoverDurationMs(plan.taperingStage.vadSilenceDurationMs)
-            _directorHud.value = director.currentHud()
-
-            val config = VoiceSessionConfig(
-                apiKey = apiKey,
-                modelId = preferences.getModelId(),
-                language = language,
-                bridgeLanguage = activeBridge,
-                level = level,
-                systemInstruction = plan.systemInstruction,
-                voiceName = preferences.getVoiceName(),
-                vadSilenceDurationMs = plan.taperingStage.vadSilenceDurationMs,
-            )
-            activeConfig = config
-
-            launch {
-                transport.events.collect { event ->
-                    if (sessionTokenGen.get() == mySessionToken) {
-                        handleTransportEvent(mySessionToken, event)
-                    }
-                }
+            previousTeardown?.join()
+            synchronized(controlLock) {
+                if (sessionTokenGen.get() != mySessionToken) return@synchronized
+                val plan = director.planSession(
+                    language = language,
+                    bridgeLanguage = activeBridge,
+                    level = level,
+                    allItems = allSkills,
+                    completedSessionCount = sessionCount,
+                    fallbackMemoryBlock = memoryBlock,
+                    nowMs = sessionStartedAtMs,
+                    episode = episode,
+                )
+                activePlan = plan
+                silenceGate.setHangoverDurationMs(plan.taperingStage.vadSilenceDurationMs)
+                _directorHud.value = director.currentHud()
+                listenAndConnect(
+                    mySessionToken,
+                    VoiceSessionConfig(
+                        apiKey = apiKey,
+                        modelId = preferences.getModelId(),
+                        language = language,
+                        bridgeLanguage = activeBridge,
+                        level = level,
+                        systemInstruction = plan.systemInstruction,
+                        voiceName = preferences.getVoiceName(),
+                        vadSilenceDurationMs = plan.taperingStage.vadSilenceDurationMs,
+                    ),
+                )
             }
-
-            transport.connect(config)
         }
     }
 
-    fun startPlacementSession(language: TargetLanguage) {
+    fun startPlacementSession(language: TargetLanguage): Unit = synchronized(controlLock) {
         if (_callState.value is CallState.Connecting || _callState.value is CallState.Active) {
-            return
+            return@synchronized
         }
 
         val apiKey = preferences.getApiKey().trim()
         if (apiKey.isEmpty()) {
             _callState.value = CallState.Error("Add your Gemini API key in Settings first.")
-            return
+            return@synchronized
         }
 
         val mySessionToken = beginCommonSessionSetup(language, ProficiencyLevel.ZERO, placement = true)
@@ -261,30 +281,39 @@ class VoiceSessionController(
             isPlacementSession = true,
         )
 
+        val previousTeardown = teardownJob
         eventJob = scope.launch {
-            if (sessionTokenGen.get() != mySessionToken) return@launch
-            val config = VoiceSessionConfig(
-                apiKey = apiKey,
-                modelId = preferences.getModelId(),
-                language = language,
-                bridgeLanguage = activeBridge,
-                level = ProficiencyLevel.ZERO,
-                systemInstruction = PlacementDirector.buildPlacementSystemInstruction(language, activeBridge),
-                voiceName = preferences.getVoiceName(),
-                vadSilenceDurationMs = 1_200,
-            )
-            activeConfig = config
+            previousTeardown?.join()
+            synchronized(controlLock) {
+                if (sessionTokenGen.get() != mySessionToken) return@synchronized
+                listenAndConnect(
+                    mySessionToken,
+                    VoiceSessionConfig(
+                        apiKey = apiKey,
+                        modelId = preferences.getModelId(),
+                        language = language,
+                        bridgeLanguage = activeBridge,
+                        level = ProficiencyLevel.ZERO,
+                        systemInstruction = PlacementDirector.buildPlacementSystemInstruction(language, activeBridge),
+                        voiceName = preferences.getVoiceName(),
+                        vadSilenceDurationMs = 1_200,
+                    ),
+                )
+            }
+        }
+    }
 
-            launch {
-                transport.events.collect { event ->
-                    if (sessionTokenGen.get() == mySessionToken) {
-                        handleTransportEvent(mySessionToken, event)
-                    }
+    private fun CoroutineScope.listenAndConnect(sessionToken: Long, config: VoiceSessionConfig) {
+        activeConfig = config
+        launch(start = CoroutineStart.UNDISPATCHED) {
+            transport.events.collect { event ->
+                synchronized(controlLock) {
+                    if (sessionTokenGen.get() == sessionToken) handleTransportEvent(sessionToken, event)
                 }
             }
-
-            transport.connect(config)
         }
+        connectedThisCall = true
+        transport.connect(config)
     }
 
     private fun beginCommonSessionSetup(
@@ -295,6 +324,7 @@ class VoiceSessionController(
         val mySessionToken = sessionTokenGen.incrementAndGet()
         isPlacementMode = placement
         activePlan = null
+        activeConfig = null
         activeLanguage = language
         activeBridge = BridgeLanguage.fromCode(preferences.getBridgeLanguageCode())
         activeLevel = level
@@ -302,24 +332,40 @@ class VoiceSessionController(
         resumptionHandle = null
         isResuming = false
         reconnectAttempts = 0
-        lastTutorTurnCompleteAtMs = 0L
-        currentUserSpeechStartMs = 0L
-        currentTutorSpeechStartMs = 0L
-        pendingUserTurnOnsetMs = 0
-        currentUserTurnBuffer.clear()
-        currentTutorTurnBuffer.clear()
-        currentUserTranscriptEntryId = null
-        lastCompletedTutorTranscript = ""
+        learnerTurn = null
+        deferredHintItems.clear()
+        tutorInProgress = false
+        tutorCompletionPending = false
+        tutorInterrupted = false
+        tutorOutputWasInaudible = false
+        tutorTranscriptEntryId = null
+        lastTutorDelta = null
+        nextTutorContext = TutorContext()
+        connectedThisCall = false
         mutedFlag.set(false)
         focusPausedFlag.set(false)
         transportReady.set(false)
         userSpeakingFlag.set(false)
-        silenceGate.reset()
+        silenceGate.resetForSession()
         turnAudioBuffer.clear()
         turnRecordingRingBuffer.clear()
+        timing = CallTiming(
+            token = mySessionToken,
+            startedAtMs = sessionStartedAtMs,
+            monotonicNanos = monotonicNanos,
+            gate = silenceGate,
+            playback = audioPlayback,
+            gateEnabled = silenceGateEnabledFlag.get(),
+            telemetry = onTelemetry,
+            recordDuration = { user, duration ->
+                if (activePlan != null) director.recordSpeechDuration(user, duration)
+            },
+        )
+        onTelemetry("start call=$mySessionToken")
         _framesGated.value = 0L
         _isMuted.value = false
         _whisperHint.value = null
+        _directorHud.value = DirectorHudSnapshot()
         _debriefSummary.value = null
         _placementResult.value = null
         _transcript.value = emptyList()
@@ -337,13 +383,13 @@ class VoiceSessionController(
                 )
                 audioPlayback.start()
                 audioCapture.start { buffer, length ->
-                    onAudioFrameCaptured(buffer, length)
+                    if (sessionTokenGen.get() == mySessionToken) onAudioFrameCaptured(buffer, length)
                 }
             } catch (e: Exception) {
-                if (sessionTokenGen.get() == mySessionToken) {
-                    sessionTokenGen.incrementAndGet()
-                    teardownHardwareSync()
-                    _callState.value = CallState.Error("Audio startup failed: ${e.message ?: "unknown error"}")
+                synchronized(controlLock) {
+                    if (sessionTokenGen.get() == mySessionToken) {
+                        failSession("Audio startup failed: ${e.message ?: "unknown error"}")
+                    }
                 }
             }
         }
@@ -353,26 +399,43 @@ class VoiceSessionController(
         return mySessionToken
     }
 
-    fun endSession() {
-        val hadActiveSession = _callState.value is CallState.Active || _callState.value is CallState.Connecting
-        sessionTokenGen.incrementAndGet()
+    fun endSession(): Unit = synchronized(controlLock) {
+        val finishedTiming = timing
+        if (finishedTiming == null) {
+            if (_callState.value is CallState.Error) _callState.value = CallState.Idle
+            return@synchronized
+        }
+        val endedGeneration = sessionTokenGen.incrementAndGet()
         transportReady.set(false)
+        val finishedPlan = activePlan
+        val wasPlacement = isPlacementMode
+        if (learnerTurn?.vadEnded == true) {
+            evaluatePendingUserTurn(finishedTiming, allowAudit = false)
+        }
+        finishedTiming.closeIntervals(hasUnfinalizedText = learnerTurn?.entryId != null)
+        finishedTiming.freezeLocalCapture()
+        val entriesToPersist = finalizeAllEntries(_transcript.value)
+        val hasLearnerTurn = entriesToPersist.any { it.speaker == Speaker.USER && it.text.isNotBlank() }
+        val startedAt = sessionStartedAtMs
+        val endedAt = finishedTiming.nowMs()
+        val durationSeconds = ((endedAt - startedAt) / 1_000L).toInt()
+        val frozenReport = if (finishedPlan != null && hasLearnerTurn) director.finishSession(0L, endedAt) else null
+        if (frozenReport != null) {
+            _directorHud.value = director.currentHud()
+        }
+        finishCallTelemetry(finishedTiming)
         focusPausedFlag.set(false)
         userSpeakingFlag.set(false)
         turnAudioBuffer.clear()
-        currentUserTranscriptEntryId = null
+        learnerTurn = null
         resumptionHandle = null
         isResuming = false
         reconnectAttempts = 0
+        activePlan = null
+        isPlacementMode = false
 
-        val wasPlacement = isPlacementMode
-        val finishedPlan = activePlan
         val capturedReplayItems = turnRecordingRingBuffer.selectReplayFixItems()
         turnRecordingRingBuffer.clear()
-        isPlacementMode = false
-        val entriesToPersist = finalizeAllEntries(_transcript.value)
-        val startedAt = sessionStartedAtMs
-        val endedAt = clockMs()
         val lang = activeLanguage
         val bridge = activeBridge
         val lvl = activeLevel
@@ -388,90 +451,108 @@ class VoiceSessionController(
         _transcript.value = entriesToPersist
         _callState.value = CallState.Idle
 
-        scope.launch(audioLifecycleDispatcher) {
+        val finalPlayback = scope.async(audioLifecycleDispatcher) {
             teardownHardwareSync()
+            audioPlayback.timingSnapshot()
+        }
+        teardownJob = finalPlayback
+
+        // Skip saving and analyzing accidental calls where the learner never spoke.
+        if (hasLearnerTurn && wasPlacement) {
+            scope.launch {
+                val eval = runLogged("evaluate placement") {
+                    placementEvaluator?.evaluatePlacement(
+                        apiKey = apiKey,
+                        language = lang,
+                        bridgeLanguage = bridge,
+                        entries = entriesToPersist,
+                    )
+                } ?: PlacementResult(
+                    language = lang,
+                    recommendedLevel = ProficiencyLevel.BEGINNER,
+                    promotedSkillCount = 0,
+                    summary = "Placed at Beginner based on your placement call.",
+                )
+                val allSkills = runLogged("load skills for placement") { repository.getSkillItems(lang) }.orEmpty()
+                val promoted = PlacementDirector.promoteSkillsForLevel(allSkills, eval.recommendedLevel, endedAt)
+                if (promoted.isNotEmpty()) {
+                    runLogged("promote placement skills") { repository.upsertSkillItems(promoted) }
+                }
+                synchronized(controlLock) {
+                    if (sessionTokenGen.get() == endedGeneration && preferences.getLanguageCode() == lang.code) {
+                        preferences.setLevelId(eval.recommendedLevel.id)
+                        _placementResult.value = eval.copy(promotedSkillCount = promoted.size)
+                    }
+                }
+            }
         }
 
-        // Skip saving/analyzing accidental calls where the learner never spoke a single turn.
-        if (hadActiveSession && entriesToPersist.any { it.speaker == Speaker.USER }) {
-            if (wasPlacement) {
-                scope.launch {
-                    val eval = runLogged("evaluate placement") {
-                        placementEvaluator?.evaluatePlacement(
-                            apiKey = apiKey,
-                            language = lang,
-                            bridgeLanguage = bridge,
-                            entries = entriesToPersist,
-                        )
-                    } ?: PlacementResult(
+        if (frozenReport == null || finishedPlan == null) {
+            scope.launch { finishedTiming.finish(finalPlayback.await()) }
+            return@synchronized
+        }
+
+        val previousSave = persistJob
+        persistJob = scope.launch {
+            val speech = finishedTiming.finish(finalPlayback.await())
+            previousSave?.join()
+            val summary = buildSessionMemorySummary(entriesToPersist)
+            val savedSessionId = runLogged("save session") {
+                repository.saveSession(
+                    SessionRecord(
+                        id = 0L,
+                        languageCode = lang.code,
+                        levelId = lvl.id,
+                        startedAtMs = startedAt,
+                        endedAtMs = endedAt,
+                        summary = summary,
+                        entries = entriesToPersist,
+                    ),
+                )
+            } ?: return@launch
+
+            onTelemetry("saved call=${finishedTiming.token} session=$savedSessionId")
+            val scorecard = frozenReport.scorecard.copy(sessionId = savedSessionId, userFloorShare = speech.userFloorShare)
+            runLogged("upsert skill items") { repository.upsertSkillItems(frozenReport.updatedSkillItems) }
+            runLogged("save session scorecard") { repository.saveSessionScorecard(scorecard) }
+            val episodeId = finishedPlan.episodeId
+            if (episodeId != null && frozenReport.episodeCompleted) {
+                runLogged("record episode completed") { repository.recordEpisodeCompleted(episodeId, lang, endedAt) }
+            }
+            val spokenSecs = (speech.learnerMs / 1_000L).toInt()
+            val dateIso = Instant.ofEpochMilli(endedAt)
+                .atZone(ZoneId.systemDefault())
+                .format(DateTimeFormatter.ISO_LOCAL_DATE)
+            runLogged("record practice day") {
+                repository.recordPracticeDay(
+                    dateIso = dateIso,
+                    language = lang,
+                    coldRecalls = frozenReport.coldRecallsPassed,
+                    repairedErrors = frozenReport.repairedErrors,
+                    spokenSeconds = spokenSecs,
+                )
+            }
+            synchronized(controlLock) {
+                if (sessionTokenGen.get() == endedGeneration) {
+                    _lastScorecard.value = scorecard
+                    _debriefSummary.value = CallDebriefSummary(
+                        sessionId = savedSessionId,
                         language = lang,
-                        recommendedLevel = ProficiencyLevel.BEGINNER,
-                        promotedSkillCount = 0,
-                        summary = "Placed at Beginner based on your placement call.",
+                        episodeId = episodeId,
+                        episodeTitle = finishedPlan.themeTitle,
+                        durationSeconds = durationSeconds,
+                        scorecard = scorecard,
+                        skillUpdates = frozenReport.skillUpdates,
+                        crossSessionColdWins = frozenReport.crossSessionColdWins,
+                        completedSessionCount = finishedPlan.completedSessionCount,
+                        replayFixItems = capturedReplayItems,
+                        episodeCompleted = episodeId?.let { frozenReport.episodeCompleted },
                     )
-                    preferences.setLevelId(eval.recommendedLevel.id)
-                    val allSkills = runLogged("load skills for placement") { repository.getSkillItems(lang) }.orEmpty()
-                    val promoted = PlacementDirector.promoteSkillsForLevel(allSkills, eval.recommendedLevel, endedAt)
-                    if (promoted.isNotEmpty()) {
-                        runLogged("promote placement skills") { repository.upsertSkillItems(promoted) }
-                    }
-                    _placementResult.value = eval.copy(promotedSkillCount = promoted.size)
                 }
-                return
             }
 
+            // Network enrichment must not block planning the next call.
             scope.launch {
-                val summary = buildSessionMemorySummary(entriesToPersist)
-                val savedSessionId = runLogged("save session") {
-                    repository.saveSession(
-                        SessionRecord(
-                            id = 0L,
-                            languageCode = lang.code,
-                            levelId = lvl.id,
-                            startedAtMs = startedAt,
-                            endedAtMs = endedAt,
-                            summary = summary,
-                            entries = entriesToPersist,
-                        ),
-                    )
-                } ?: return@launch
-
-                // Persist FSRS-5 skill graph updates, episode completion, practice day, and call scorecard.
-                val directorReport = director.finishSession(savedSessionId, endedAt)
-                _lastScorecard.value = directorReport.scorecard
-                runLogged("upsert skill items") { repository.upsertSkillItems(directorReport.updatedSkillItems) }
-                runLogged("save session scorecard") { repository.saveSessionScorecard(directorReport.scorecard) }
-                finishedPlan?.episodeId?.let { epId ->
-                    runLogged("record episode completed") { repository.recordEpisodeCompleted(epId, lang, endedAt) }
-                }
-                val spokenSecs = ((endedAt - startedAt) / 1_000L).toInt().coerceAtLeast(1)
-                val dateIso = Instant.ofEpochMilli(endedAt)
-                    .atZone(ZoneId.systemDefault())
-                    .format(DateTimeFormatter.ISO_LOCAL_DATE)
-                runLogged("record practice day") {
-                    repository.recordPracticeDay(
-                        dateIso = dateIso,
-                        language = lang,
-                        coldRecalls = directorReport.coldRecallsPassed,
-                        repairedErrors = directorReport.repairedErrors,
-                        spokenSeconds = spokenSecs,
-                    )
-                }
-
-                _debriefSummary.value = CallDebriefSummary(
-                    sessionId = savedSessionId,
-                    language = lang,
-                    episodeId = finishedPlan?.episodeId,
-                    episodeTitle = finishedPlan?.themeTitle ?: "${lang.displayName} Session",
-                    durationSeconds = spokenSecs,
-                    scorecard = directorReport.scorecard,
-                    skillUpdates = directorReport.skillUpdates,
-                    crossSessionColdWins = directorReport.crossSessionColdWins,
-                    completedSessionCount = finishedPlan?.completedSessionCount ?: 0,
-                    replayFixItems = capturedReplayItems,
-                )
-
-                // Run cheap async post-call analysis for annotated notes and memory enrichment.
                 val previousMemory = runLogged("load previous memory") { repository.getLearnerMemory(lang) }
                 val analysis = runLogged("post-session analysis") {
                     postSessionAnalyzer.analyze(
@@ -489,9 +570,11 @@ class VoiceSessionController(
                         runLogged("update session annotated summary") {
                             repository.updateSessionAnnotatedSummary(savedSessionId, analysis.annotatedNotes)
                         }
-                        val currentDebrief = _debriefSummary.value
-                        if (currentDebrief != null && currentDebrief.sessionId == savedSessionId) {
-                            _debriefSummary.value = currentDebrief.copy(annotatedNotes = analysis.annotatedNotes)
+                        synchronized(controlLock) {
+                            val currentDebrief = _debriefSummary.value
+                            if (currentDebrief?.sessionId == savedSessionId) {
+                                _debriefSummary.value = currentDebrief.copy(annotatedNotes = analysis.annotatedNotes)
+                            }
                         }
                     }
                 }
@@ -499,11 +582,14 @@ class VoiceSessionController(
         }
     }
 
-    fun toggleMute() {
+    fun toggleMute(): Unit = synchronized(controlLock) {
         val next = !mutedFlag.get()
         mutedFlag.set(next)
         _isMuted.value = next
         if (next && transportReady.get()) {
+            timing?.disrupt("muted")
+            userSpeakingFlag.set(false)
+            invalidateLearnerContext()
             silenceGate.reset()
             turnAudioBuffer.clear()
             transport.sendAudioStreamEnd()
@@ -513,74 +599,95 @@ class VoiceSessionController(
         }
     }
 
-    fun toggleSpeakerphone() {
+    fun toggleSpeakerphone(): Unit = synchronized(controlLock) {
         val next = !_isSpeakerphone.value
         _isSpeakerphone.value = next
         preferences.setSpeakerphoneEnabled(next)
         if (_callState.value is CallState.Active) {
+            timing?.disrupt("route_changed")
+            val token = sessionTokenGen.get()
             scope.launch(audioLifecycleDispatcher) {
-                audioRouting.setSpeakerphone(next)
+                if (sessionTokenGen.get() == token) audioRouting.setSpeakerphone(next)
             }
         }
     }
 
-    fun setSilenceGateEnabled(enabled: Boolean) {
+    fun setSilenceGateEnabled(enabled: Boolean): Unit = synchronized(controlLock) {
         silenceGateEnabledFlag.set(enabled)
         _isSilenceGateEnabled.value = enabled
         preferences.setSilenceGateEnabled(enabled)
         if (!enabled) {
+            timing?.disableGate()
             silenceGate.reset()
         }
     }
 
-    fun sendQuickAction(action: QuickAction) {
-        if (_callState.value !is CallState.Active) return
+    fun sendQuickAction(action: QuickAction): Unit = synchronized(controlLock) {
+        if (_callState.value !is CallState.Active || !transportReady.get()) return@synchronized
+        timing?.disrupt("quick_action")
+        invalidateLearnerContext(if (tutorInProgress) transcriptText(tutorTranscriptEntryId) else null)
+        tutorInterrupted = tutorInProgress
+        tutorInProgress = false
+        tutorTranscriptEntryId = null
+        lastTutorDelta = null
         audioPlayback.flush()
+        tutorCompletionPending = true
         appendSystemNote(action.label)
         transport.sendUserText(action.promptText(activeBridge))
     }
 
-    fun onTranscriptPeeked() {
+    fun onTranscriptPeeked(): Unit = synchronized(controlLock) {
         if (_callState.value is CallState.Active && !isPlacementMode) {
-            director.markHintPeeked()
+            if (learnerTurn?.vadEnded == true) {
+                director.previewWhisperHint(0)?.let { deferredHintItems.add(it.itemId) }
+            } else {
+                director.markHintPeeked()
+            }
         }
     }
 
     /** Reveals a local 2-step Whisper Hint (1st tap = first syllable, 2nd tap = full Pinyin) without interrupting audio. */
-    fun requestWhisperHint() {
-        if (_callState.value !is CallState.Active || isPlacementMode) return
+    fun requestWhisperHint(): Unit = synchronized(controlLock) {
+        if (_callState.value !is CallState.Active || isPlacementMode) return@synchronized
         val current = _whisperHint.value
         val activePhrase = _directorHud.value.activeTargetPhrase
         val nextStepInput = if (current != null && activePhrase.isNotEmpty() && current.cueHanzi.isNotEmpty() && activePhrase.startsWith(current.cueHanzi)) {
             if (current.step >= 2) {
                 _whisperHint.value = null
-                return
+                return@synchronized
             } else {
                 1
             }
         } else {
             0
         }
-        _whisperHint.value = director.requestWhisperHint(nextStepInput)
+        _whisperHint.value = if (learnerTurn?.vadEnded == true) {
+            director.previewWhisperHint(nextStepInput)?.also { deferredHintItems.add(it.itemId) }
+        } else {
+            director.requestWhisperHint(nextStepInput)
+        }
     }
 
-    fun dismissDebrief() {
+    fun dismissDebrief(): Unit = synchronized(controlLock) {
         _debriefSummary.value = null
     }
 
-    fun dismissPlacementResult() {
+    fun dismissPlacementResult(): Unit = synchronized(controlLock) {
         _placementResult.value = null
     }
 
-    fun dismissError() {
+    fun dismissError(): Unit = synchronized(controlLock) {
         if (_callState.value is CallState.Error) {
             _callState.value = CallState.Idle
         }
     }
 
-    private fun handleAudioFocusPaused(sessionToken: Long) {
-        if (sessionTokenGen.get() != sessionToken) return
-        focusPausedFlag.set(true)
+    private fun handleAudioFocusPaused(sessionToken: Long): Unit = synchronized(controlLock) {
+        if (sessionTokenGen.get() != sessionToken || focusPausedFlag.getAndSet(true)) return@synchronized
+        timing?.disrupt("focus")
+        userSpeakingFlag.set(false)
+        if (tutorCompletionPending) tutorOutputWasInaudible = true
+        invalidateLearnerContext()
         audioPlayback.flush()
         if (transportReady.get()) {
             silenceGate.reset()
@@ -593,8 +700,8 @@ class VoiceSessionController(
         }
     }
 
-    private fun handleAudioFocusResumed(sessionToken: Long) {
-        if (sessionTokenGen.get() != sessionToken) return
+    private fun handleAudioFocusResumed(sessionToken: Long): Unit = synchronized(controlLock) {
+        if (sessionTokenGen.get() != sessionToken) return@synchronized
         focusPausedFlag.set(false)
         if (_callState.value is CallState.Active) {
             _callState.value = CallState.Active(if (mutedFlag.get()) TurnPhase.MUTED else TurnPhase.LISTENING)
@@ -609,11 +716,8 @@ class VoiceSessionController(
                 frame = buffer,
                 length = length,
                 rms = rms,
-                emit = { frame, size ->
-                    turnAudioBuffer.append(frame, size)
-                    transport.sendAudio(frame, size)
-                },
-                onStreamEnded = { transport.sendAudioStreamEnd() },
+                emit = emitCapturedFrame,
+                onStreamEnded = endCapturedStream,
             )
             _framesGated.value = silenceGate.gatedFrameCount
         } else {
@@ -625,12 +729,12 @@ class VoiceSessionController(
     }
 
     private fun handleTransportEvent(sessionToken: Long, event: TransportEvent) {
-        val now = clockMs()
+        val call = timing ?: return
         when (event) {
             TransportEvent.Connected -> Unit
 
             TransportEvent.SetupComplete -> {
-                transportReady.set(true)
+                if (transportReady.getAndSet(true)) return
                 reconnectAttempts = 0
                 val wasResuming = isResuming
                 isResuming = false
@@ -644,6 +748,7 @@ class VoiceSessionController(
                         activePlan?.openingKickoff
                             ?: activeLevel.openingKickoff(activeLanguage, activeBridge, hasPreviousMemory = false)
                     }
+                    tutorCompletionPending = true
                     transport.sendUserText(kickoff)
                 } else {
                     appendSystemNote("Reconnected")
@@ -661,117 +766,112 @@ class VoiceSessionController(
             }
 
             is TransportEvent.VoiceActivity -> {
-                userSpeakingFlag.set(event.speaking)
+                if (!transportReady.get()) return
+                val wasSpeaking = userSpeakingFlag.getAndSet(event.speaking)
                 if (event.speaking) {
-                    currentUserSpeechStartMs = now
-                    if (lastTutorTurnCompleteAtMs > 0L) {
-                        pendingUserTurnOnsetMs = (now - lastTutorTurnCompleteAtMs).toInt().coerceIn(0, 30_000)
-                    }
-                    if (_callState.value is CallState.Active && !mutedFlag.get() && !focusPausedFlag.get()) {
-                        _callState.value = CallState.Active(TurnPhase.USER_SPEAKING)
-                    }
+                    if (wasSpeaking) return
+                    val turn = beginLearnerTurn(call, vad = true)
+                    turn.vadEnded = false
+                    applyDeferredHints()
+                    setActivePhase(TurnPhase.USER_SPEAKING)
                 } else {
-                    if (currentUserSpeechStartMs > 0L) {
-                        director.recordSpeechDuration(isUser = true, durationMs = now - currentUserSpeechStartMs)
-                        currentUserSpeechStartMs = 0L
-                    }
-                    evaluatePendingUserTurn(sessionToken, now)
-                    if (_callState.value is CallState.Active && (_callState.value as CallState.Active).phase == TurnPhase.USER_SPEAKING) {
-                        _callState.value = CallState.Active(TurnPhase.LISTENING)
+                    if (!wasSpeaking && learnerTurn?.vadEnded == true) return
+                    call.stopUser()
+                    // Final ASR suffixes can follow VAD end. Close timing, not the transcript.
+                    learnerTurn?.vadEnded = true
+                    if ((_callState.value as? CallState.Active)?.phase == TurnPhase.USER_SPEAKING) {
+                        setActivePhase(TurnPhase.LISTENING)
                     }
                 }
             }
 
             is TransportEvent.AudioChunk -> {
-                if (currentTutorSpeechStartMs == 0L) {
-                    currentTutorSpeechStartMs = now
+                if (!transportReady.get() || event.pcm24kBytes.isEmpty()) return
+                beginTutorOutput()
+                call.startTutorAudio()
+                if (focusPausedFlag.get()) {
+                    tutorOutputWasInaudible = true
+                } else {
+                    audioPlayback.enqueue(event.pcm24kBytes)
                 }
-                audioPlayback.enqueue(event.pcm24kBytes)
-                if (_callState.value is CallState.Active) {
-                    _callState.value = CallState.Active(
-                        if (mutedFlag.get() || focusPausedFlag.get()) TurnPhase.MUTED else TurnPhase.RESPONDING,
-                    )
-                }
+                setActivePhase(if (userSpeakingFlag.get()) TurnPhase.USER_SPEAKING else TurnPhase.RESPONDING)
             }
 
             is TransportEvent.InputTranscriptDelta -> {
-                appendTranscriptDelta(Speaker.USER, event.text)
-                if (currentUserTurnBuffer.isNotEmpty()) {
-                    val merged = mergeTranscriptText(currentUserTurnBuffer.toString(), event.text)
-                    currentUserTurnBuffer.clear()
-                    currentUserTurnBuffer.append(merged)
-                } else {
-                    currentUserTurnBuffer.append(event.text.trimStart())
-                }
+                if (!transportReady.get() || event.text.isEmpty()) return
+                if (learnerTurn?.entryId == null && event.text.isBlank()) return
+                call.noteUserTranscript()
+                val turn = beginLearnerTurn(call, vad = false)
+                if (event.text == turn.lastDelta) return
+                turn.lastDelta = event.text
+                turn.entryId = appendTranscriptDelta(Speaker.USER, event.text, turn.entryId, call.nowMs())
             }
 
             is TransportEvent.OutputTranscriptDelta -> {
-                // If user transcript arrived without an explicit VoiceActivity(false), flush Director now.
-                if (currentUserTurnBuffer.isNotEmpty()) {
-                    evaluatePendingUserTurn(sessionToken, now)
-                }
-                if (currentTutorTurnBuffer.isNotEmpty()) {
-                    val merged = mergeTranscriptText(currentTutorTurnBuffer.toString(), event.text)
-                    currentTutorTurnBuffer.clear()
-                    currentTutorTurnBuffer.append(merged)
-                } else {
-                    currentTutorTurnBuffer.append(event.text.trimStart())
-                }
-                appendTranscriptDelta(Speaker.TUTOR, event.text)
+                if (!transportReady.get() || event.text.isEmpty()) return
+                if (tutorTranscriptEntryId == null && event.text.isBlank()) return
+                if (learnerTurn?.overlapsPriorTutor == false) evaluatePendingUserTurn(call)
+                beginTutorOutput()
+                if (focusPausedFlag.get()) tutorOutputWasInaudible = true
+                if (event.text == lastTutorDelta) return
+                lastTutorDelta = event.text
+                tutorTranscriptEntryId = appendTranscriptDelta(
+                    Speaker.TUTOR, event.text, tutorTranscriptEntryId, call.nowMs(),
+                )
             }
 
             TransportEvent.Interrupted -> {
-                if (currentTutorTurnBuffer.isNotEmpty()) {
-                    lastCompletedTutorTranscript = currentTutorTurnBuffer.toString().trim()
-                    currentTutorTurnBuffer.clear()
-                }
-                if (currentTutorSpeechStartMs > 0L) {
-                    director.recordSpeechDuration(isUser = false, durationMs = now - currentTutorSpeechStartMs)
-                    currentTutorSpeechStartMs = 0L
-                }
+                if (!transportReady.get() || tutorInterrupted) return
+                val partialText = if (tutorInProgress) transcriptText(tutorTranscriptEntryId) else ""
+                invalidateLearnerContext(partialText)
+                learnerTurn?.overlapsPriorTutor = false
+                tutorInterrupted = true
+                tutorInProgress = false
+                tutorTranscriptEntryId = null
+                lastTutorDelta = null
+                call.disrupt("interrupted")
                 audioPlayback.flush()
                 appendSystemNote("Interrupted")
-                if (_callState.value is CallState.Active) {
-                    _callState.value = CallState.Active(
-                        if (mutedFlag.get() || focusPausedFlag.get()) TurnPhase.MUTED else TurnPhase.LISTENING,
-                    )
-                }
+                setActivePhase(if (userSpeakingFlag.get()) TurnPhase.USER_SPEAKING else TurnPhase.LISTENING)
             }
 
             TransportEvent.TurnComplete -> {
-                if (currentTutorTurnBuffer.isNotEmpty()) {
-                    lastCompletedTutorTranscript = currentTutorTurnBuffer.toString().trim()
-                    currentTutorTurnBuffer.clear()
+                if (!transportReady.get()) return
+                val hasUnfinalizedAnswer = learnerTurn?.entryId != null && !userSpeakingFlag.get()
+                if (!tutorCompletionPending && !hasUnfinalizedAnswer) return
+                val tutorTranscript = transcriptText(tutorTranscriptEntryId)
+                val interrupted = tutorInterrupted
+                val heardTutor = !interrupted && !tutorOutputWasInaudible
+                if (!interrupted && hasUnfinalizedAnswer && learnerTurn?.overlapsPriorTutor == false) {
+                    evaluatePendingUserTurn(call)
                 }
-                if (!userSpeakingFlag.get() && currentUserTurnBuffer.isEmpty()) {
-                    turnAudioBuffer.clear()
+                learnerTurn?.overlapsPriorTutor = false
+                tutorCompletionPending = false
+                tutorInProgress = false
+                tutorInterrupted = false
+                tutorOutputWasInaudible = false
+                tutorTranscriptEntryId = null
+                lastTutorDelta = null
+                if (!interrupted) {
+                    nextTutorContext = TutorContext(tutorTranscript, complete = heardTutor && tutorTranscript.isNotBlank())
+                    call.completeTutor()
+                    audioPlayback.markTurnComplete()
                 }
-                if (currentTutorSpeechStartMs > 0L) {
-                    director.recordSpeechDuration(isUser = false, durationMs = now - currentTutorSpeechStartMs)
-                    currentTutorSpeechStartMs = 0L
-                }
-                lastTutorTurnCompleteAtMs = now
-                audioPlayback.markTurnComplete()
+                if (!userSpeakingFlag.get() && learnerTurn == null) turnAudioBuffer.clear()
                 _transcript.value = finalizeAllEntries(_transcript.value)
-                if (!isPlacementMode && transportReady.get()) {
+                if (activePlan != null) {
                     val prevPhrase = _directorHud.value.activeTargetPhrase
                     val steering = director.onTutorTurnComplete(
-                        tutorTranscript = lastCompletedTutorTranscript,
-                        nowMs = now,
+                        tutorTranscript = if (heardTutor) tutorTranscript else "",
+                        nowMs = call.nowMs(),
+                        canSteer = heardTutor && !userSpeakingFlag.get() && learnerTurn == null &&
+                            !mutedFlag.get() && !focusPausedFlag.get(),
                     )
                     _directorHud.value = steering.hud
-                    if (steering.hud.activeTargetPhrase != prevPhrase) {
-                        _whisperHint.value = null
-                    }
-                    steering.silentDirective?.let { directive ->
-                        transport.sendSilentDirectorDirective(directive)
-                    }
+                    if (steering.hud.activeTargetPhrase != prevPhrase) _whisperHint.value = null
+                    steering.silentDirective?.let(transport::sendSilentDirectorDirective)
                 }
-                if (_callState.value is CallState.Active) {
-                    _callState.value = CallState.Active(
-                        if (mutedFlag.get() || focusPausedFlag.get()) TurnPhase.MUTED else TurnPhase.LISTENING,
-                    )
-                }
+                setActivePhase(if (userSpeakingFlag.get()) TurnPhase.USER_SPEAKING else TurnPhase.LISTENING)
             }
 
             is TransportEvent.Closed -> {
@@ -791,35 +891,94 @@ class VoiceSessionController(
         }
     }
 
-    private fun evaluatePendingUserTurn(sessionToken: Long, nowMs: Long) {
-        val text = currentUserTurnBuffer.toString().trim()
+    private fun setActivePhase(phase: TurnPhase) {
+        if (_callState.value is CallState.Active) {
+            _callState.value = CallState.Active(
+                if (mutedFlag.get() || focusPausedFlag.get()) TurnPhase.MUTED else phase,
+            )
+        }
+    }
+
+    private fun beginLearnerTurn(call: CallTiming, vad: Boolean): LearnerTurn {
+        call.beginAnswer(
+            vad = vad,
+            tutorInProgress = tutorInProgress,
+            gateEnabled = silenceGateEnabledFlag.get(),
+            paused = mutedFlag.get() || focusPausedFlag.get(),
+            speakerphone = _isSpeakerphone.value,
+        )
+        learnerTurn?.let { return it }
+        val context = if (tutorInProgress) {
+            TutorContext(transcriptText(tutorTranscriptEntryId))
+        } else {
+            nextTutorContext
+        }
+        nextTutorContext = TutorContext()
+        return LearnerTurn(context, overlapsPriorTutor = tutorInProgress).also { learnerTurn = it }
+    }
+
+    private fun beginTutorOutput() {
+        if (!tutorInProgress) {
+            tutorInProgress = true
+            tutorCompletionPending = true
+            if (tutorInterrupted) tutorOutputWasInaudible = false
+            tutorInterrupted = false
+            nextTutorContext = TutorContext()
+            if (learnerTurn?.entryId == null && !userSpeakingFlag.get()) discardLearnerTurn()
+        }
+    }
+
+    private fun invalidateLearnerContext(partialText: String? = null) {
+        nextTutorContext = TutorContext(partialText ?: nextTutorContext.text)
+        learnerTurn?.let { it.context = TutorContext(partialText ?: it.context.text) }
+    }
+
+    private fun discardLearnerTurn() {
+        learnerTurn = null
+        timing?.discardAnswer()
+        applyDeferredHints()
+    }
+
+    private fun applyDeferredHints() {
+        for (itemId in deferredHintItems) director.markHintPeeked(itemId)
+        deferredHintItems.clear()
+    }
+
+    private fun evaluatePendingUserTurn(call: CallTiming, allowAudit: Boolean = true) {
+        val turn = learnerTurn ?: return
+        val entryId = turn.entryId ?: return
+        val text = transcriptText(entryId)
         if (text.isEmpty()) return
-        currentUserTurnBuffer.clear()
+        learnerTurn = null
+        finalizeTranscriptEntry(entryId)
+        val answer = call.finishAnswer(entryId, turn.context.complete)
+        if (activePlan == null) {
+            turnAudioBuffer.clear()
+            return
+        }
         val turnPcm = turnAudioBuffer.snapshotAndClear()
-        val entryId = currentUserTranscriptEntryId
-        currentUserTranscriptEntryId = null
-        if (isPlacementMode) return
-
-        val onset = pendingUserTurnOnsetMs
-        pendingUserTurnOnsetMs = 0
-
+        val hasTurnAudio = answer.isolatedAudio && turnPcm.size >= TurnAudioBuffer.MIN_AUDITABLE_BYTES
         val prevPhrase = _directorHud.value.activeTargetPhrase
-        val hasTurnAudio = turnPcm.size >= TurnAudioBuffer.MIN_AUDITABLE_BYTES
         val outcome = director.observeUserTurn(
             userTranscript = text,
-            lastTutorTranscript = lastCompletedTutorTranscript,
-            onsetMs = onset,
-            nowMs = nowMs,
-            hasTurnAudio = hasTurnAudio,
+            lastTutorTranscript = turn.context.text,
+            onsetMs = answer.onsetMs,
+            nowMs = answer.atMs,
+            hasTurnAudio = allowAudit && hasTurnAudio,
             userTranscriptEntryId = entryId,
+            tutorContextReliable = answer.reliableContext,
         )
+        applyDeferredHints()
         _directorHud.value = outcome.hud
         if (outcome.hud.activeTargetPhrase != prevPhrase) {
             _whisperHint.value = null
         }
 
         val evaluated = outcome.evaluatedItem
-        if (hasTurnAudio && evaluated != null && outcome.isContourComparable) {
+        if (evaluated != null && (
+                (hasTurnAudio && outcome.isContourComparable) || (turnPcm.isNotEmpty() && outcome.isOmission)
+            )
+        ) {
             turnRecordingRingBuffer.record(
                 RecordedTurnClip(
                     itemId = evaluated.id,
@@ -828,15 +987,17 @@ class VoiceSessionController(
                     gloss = evaluated.glossFor(activeBridge),
                     orthographyNote = evaluated.orthographyNote,
                     userTranscript = text,
-                    onsetMs = onset,
+                    onsetMs = answer.onsetMs,
                     hadErrorOrRetry = outcome.hadErrorOrRetry,
                     pcm16kBytes = turnPcm,
                     turnEntryId = entryId,
+                    contourComparable = !outcome.isOmission,
                 ),
             )
         }
 
         val pendingAudit = outcome.needsAsyncAudit ?: return
+        if (!allowAudit || !hasTurnAudio) return
         val apiKey = preferences.getApiKey().trim()
         val lang = activeLanguage
         val bridge = activeBridge
@@ -850,20 +1011,22 @@ class VoiceSessionController(
                     expectedPhrase = pendingAudit.expectedPhrase,
                     expectedPhonetic = pendingAudit.expectedPhonetic,
                     learnerTranscript = pendingAudit.learnerTranscript,
-                    turnAudioPcm16k = turnPcm.takeIf { hasTurnAudio },
+                    turnAudioPcm16k = turnPcm,
                 )
             } ?: return@launch
 
-            if (sessionTokenGen.get() != sessionToken) return@launch
-            val postOutcome = director.onAsyncAuditResult(pendingAudit, verdict, clockMs())
-            _directorHud.value = postOutcome.hud
-            if (postOutcome.hadErrorOrRetry) {
-                turnRecordingRingBuffer.markTurnAsError(pendingAudit.transcriptEntryId, pendingAudit.itemId)
-            }
-            val healed = postOutcome.healedUserTranscript
-            val targetEntryId = pendingAudit.transcriptEntryId
-            if (!healed.isNullOrBlank() && targetEntryId != null) {
-                replaceTranscriptEntryText(targetEntryId, healed)
+            synchronized(controlLock) {
+                if (timing !== call) return@synchronized
+                val postOutcome = director.onAsyncAuditResult(pendingAudit, verdict, call.nowMs())
+                _directorHud.value = postOutcome.hud
+                if (postOutcome.hadErrorOrRetry) {
+                    turnRecordingRingBuffer.markTurnAsError(pendingAudit.transcriptEntryId, pendingAudit.itemId)
+                }
+                val healed = postOutcome.healedUserTranscript
+                val targetEntryId = pendingAudit.transcriptEntryId
+                if (!healed.isNullOrBlank() && targetEntryId != null) {
+                    replaceTranscriptEntryText(targetEntryId, healed)
+                }
             }
         }
     }
@@ -871,8 +1034,22 @@ class VoiceSessionController(
     private fun attemptSessionResumption(sessionToken: Long, note: String): Boolean {
         val handle = resumptionHandle ?: return false
         val baseConfig = activeConfig ?: return false
+        if (isResuming && reconnectJob?.isActive == true) return true
         if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) return false
 
+        timing?.disrupt("reconnect")
+        discardLearnerTurn()
+        userSpeakingFlag.set(false)
+        tutorInProgress = false
+        tutorCompletionPending = false
+        tutorInterrupted = false
+        tutorOutputWasInaudible = false
+        tutorTranscriptEntryId = null
+        lastTutorDelta = null
+        nextTutorContext = TutorContext()
+        audioPlayback.flush()
+        silenceGate.reset()
+        turnAudioBuffer.clear()
         reconnectAttempts += 1
         isResuming = true
         transportReady.set(false)
@@ -886,22 +1063,38 @@ class VoiceSessionController(
         reconnectJob = scope.launch {
             val waitMs = reconnectDelayMs(attempt)
             if (waitMs > 0) delay(waitMs)
-            if (sessionTokenGen.get() != sessionToken) return@launch
-            transport.connect(baseConfig.copy(resumptionHandle = handle))
+            synchronized(controlLock) {
+                if (sessionTokenGen.get() != sessionToken) return@synchronized
+                timing?.beforeReconnect(transport.framesSent.value, transport.framesDropped.value)
+                transport.connect(baseConfig.copy(resumptionHandle = handle))
+            }
         }
         return true
+    }
+
+    private fun finishCallTelemetry(call: CallTiming) {
+        timing = null
+        call.end(
+            if (connectedThisCall) transport.framesSent.value else 0L,
+            if (connectedThisCall) transport.framesDropped.value else 0L,
+        )
     }
 
     private fun failSession(message: String) {
         sessionTokenGen.incrementAndGet()
         transportReady.set(false)
+        val failedTiming = timing
+        failedTiming?.closeIntervals(hasUnfinalizedText = learnerTurn?.entryId != null)
+        failedTiming?.freezeLocalCapture()
+        if (failedTiming != null) finishCallTelemetry(failedTiming)
         eventJob?.cancel()
         eventJob = null
         reconnectJob?.cancel()
         reconnectJob = null
         _callState.value = CallState.Error(message)
-        scope.launch(audioLifecycleDispatcher) {
+        teardownJob = scope.launch(audioLifecycleDispatcher) {
             teardownHardwareSync()
+            failedTiming?.finish(audioPlayback.timingSnapshot())
         }
     }
 
@@ -913,31 +1106,32 @@ class VoiceSessionController(
         callService.stop()
     }
 
-    private fun appendTranscriptDelta(speaker: Speaker, delta: String) {
-        if (delta.isEmpty()) return
-        val current = _transcript.value.toMutableList()
-        val last = current.lastOrNull()
+    private fun transcriptText(id: Long?): String =
+        if (id == null) "" else _transcript.value.lastOrNull { it.id == id }?.text?.trim().orEmpty()
 
-        if (last != null && last.speaker == speaker && !last.isFinal) {
-            current[current.lastIndex] = last.copy(text = mergeTranscriptText(last.text, delta))
-            if (speaker == Speaker.USER) currentUserTranscriptEntryId = last.id
+    private fun appendTranscriptDelta(speaker: Speaker, delta: String, entryId: Long?, atMs: Long): Long {
+        val current = _transcript.value.toMutableList()
+        val index = if (entryId == null) -1 else current.indexOfLast { it.id == entryId }
+        val id = if (index >= 0) {
+            val entry = current[index]
+            current[index] = entry.copy(text = mergeTranscriptText(entry.text, delta), isFinal = false)
+            entry.id
         } else {
-            if (last != null && !last.isFinal) {
-                current[current.lastIndex] = last.copy(isFinal = true)
-            }
-            val newId = nextEntryId.getAndIncrement()
-            if (speaker == Speaker.USER) currentUserTranscriptEntryId = newId
-            current.add(
-                TranscriptEntry(
-                    id = newId,
-                    speaker = speaker,
-                    text = delta.trimStart(),
-                    timestampMs = clockMs(),
-                    isFinal = false,
-                ),
-            )
+            val newId = nextEntryId++
+            current.add(TranscriptEntry(newId, speaker, delta.trimStart(), atMs, isFinal = false))
+            newId
         }
         _transcript.value = current
+        return id
+    }
+
+    private fun finalizeTranscriptEntry(entryId: Long) {
+        val current = _transcript.value
+        val index = current.indexOfLast { it.id == entryId }
+        if (index < 0 || current[index].isFinal) return
+        val updated = current.toMutableList()
+        updated[index] = updated[index].copy(isFinal = true)
+        _transcript.value = updated
     }
 
     private fun replaceTranscriptEntryText(entryId: Long, healedText: String) {
@@ -953,10 +1147,10 @@ class VoiceSessionController(
         val current = finalizeAllEntries(_transcript.value).toMutableList()
         current.add(
             TranscriptEntry(
-                id = nextEntryId.getAndIncrement(),
+                id = nextEntryId++,
                 speaker = Speaker.SYSTEM,
                 text = label,
-                timestampMs = clockMs(),
+                timestampMs = timing?.nowMs() ?: clockMs(),
                 isFinal = true,
             ),
         )

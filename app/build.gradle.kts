@@ -80,6 +80,13 @@ kotlin {
     }
 }
 
+composeCompiler {
+    if (providers.gradleProperty("composeCompilerReports").map { it.equals("true", ignoreCase = true) }.getOrElse(false)) {
+        reportsDestination = layout.buildDirectory.dir("compose_compiler")
+        metricsDestination = layout.buildDirectory.dir("compose_compiler")
+    }
+}
+
 dependencies {
     val composeBom = platform(libs.androidx.compose.bom)
     implementation(composeBom)

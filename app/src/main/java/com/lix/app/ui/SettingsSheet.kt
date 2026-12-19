@@ -52,7 +52,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.lix.app.domain.model.BridgeLanguage
-import com.lix.app.transport.gemini.GeminiLiveConfig
+import com.lix.app.domain.model.VoiceSessionConfig
 import com.lix.app.ui.theme.LixColors
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -152,7 +152,7 @@ fun SettingsBottomSheet(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(GeminiLiveConfig.SUGGESTED_VOICES) { preset ->
+                    items(VoiceSessionConfig.SUGGESTED_VOICES) { preset ->
                         FilterChip(
                             selected = voiceText == preset,
                             onClick = { voiceText = preset },
@@ -204,7 +204,7 @@ fun SettingsBottomSheet(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(GeminiLiveConfig.SUGGESTED_MODELS) { preset ->
+                    items(VoiceSessionConfig.SUGGESTED_MODELS) { preset ->
                         FilterChip(
                             selected = modelText == preset,
                             onClick = { modelText = preset },

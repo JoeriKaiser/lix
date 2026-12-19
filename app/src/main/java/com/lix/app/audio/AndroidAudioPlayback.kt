@@ -42,6 +42,8 @@ class AndroidAudioPlayback : AudioPlaybackPort {
     private val trackLock = ReentrantLock(true)
     private val timing = PlaybackFrameTracker()
 
+    internal fun underrunCount(): Int? = trackLock.withLock { audioTrack?.underrunCount }
+
     override fun timingSnapshot(): PlaybackTiming = timing.snapshot(System.nanoTime())
 
     private var audioTrack: AudioTrack? = null

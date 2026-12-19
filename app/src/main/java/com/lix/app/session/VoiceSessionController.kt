@@ -230,6 +230,7 @@ class VoiceSessionController(
             val memoryBlock = structuredMemory?.takeIf { it.isNotEmpty() }?.formatForPrompt()
                 ?: runLogged("load latest summary") { repository.getLatestSummary(language) }
 
+            // Join only hardware teardown here, not persistJob: Call #2 must start cleanly while Call #1's save is still suspended (VoiceSessionControllerTest).
             previousTeardown?.join()
             synchronized(controlLock) {
                 if (sessionTokenGen.get() != mySessionToken) return@synchronized
@@ -284,6 +285,7 @@ class VoiceSessionController(
 
         val previousTeardown = teardownJob
         eventJob = scope.launch {
+            // Join only hardware teardown here, not persistJob: Call #2 must start cleanly while Call #1's save is still suspended (VoiceSessionControllerTest).
             previousTeardown?.join()
             synchronized(controlLock) {
                 if (sessionTokenGen.get() != mySessionToken) return@synchronized

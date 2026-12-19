@@ -274,6 +274,12 @@ A null comparison means insufficient evidence. `ToneOutcome` distinguishes `SHAP
 
 ---
 
+### 4.8 Verification
+
+Host CI and local development share `make check` for debug assembly, JVM tests, lint and Python tooling tests. The JVM and Android test source sets share [repository cases](../../app/src/sharedTest/java/com/lix/app/data/SessionRepositoryContract.kt). Structured memory takes precedence at call startup. Absent that, use the latest non-empty original summary by language and start time. History can display annotations separately.
+
+CI also targets disposable API 29 and 36 emulators. The protected `make android-test` path validates instrumentation counts and completion. See the [verification roadmap](agent-code-quality-roadmap.md) for evidence and pending checks.
+
 ## 5. Historical three-milestone build roadmap
 
 These were the original requirements and exit gates, not measured outcomes. SQLite v3, the 24h+ milestone and the original pitch overlay goal below do not override the current schema, 16-hour eligibility rule or advisory pitch contract in section 4.

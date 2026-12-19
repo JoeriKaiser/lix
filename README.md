@@ -15,6 +15,8 @@ Most AI voice tutors wrap a single speech model in a prompt and let it dump voca
 
 See [docs/architecture/pedagogy-v2-blueprint.md](docs/architecture/pedagogy-v2-blueprint.md) and [docs/research/README.md](docs/research/README.md) for the design specification and empirical call audits.
 
+The [agent code quality roadmap](docs/architecture/agent-code-quality-roadmap.md) describes planned verification work and how to evaluate it.
+
 ## Quick start
 
 Requirements: Java 21, Android SDK 36 (`minSdk 29`), and a Google AI Studio Gemini API key.
@@ -25,7 +27,7 @@ Requirements: Java 21, Android SDK 36 (`minSdk 29`), and a Google AI Studio Gemi
    cp local.properties.example local.properties
    ```
 
-2. Build, run unit tests, and run Android Lint:
+2. Build and run JVM tests, Android Lint and Python tooling tests (requires Python 3.10+).
 
    ```bash
    make check

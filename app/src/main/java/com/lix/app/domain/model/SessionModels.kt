@@ -105,4 +105,21 @@ data class VoiceSessionConfig(
     val voiceName: String = language.defaultVoiceName,
     val vadSilenceDurationMs: Int = 1_400,
     val resumptionHandle: String? = null,
-)
+) {
+    companion object {
+        val SUGGESTED_MODELS: List<String> = listOf(
+            "gemini-4-live",
+            "gemini-3.8-live",
+            "gemini-2.5-flash-native-audio-preview-12-2025",
+        )
+
+        val SUGGESTED_VOICES: List<String> = listOf(
+            "Aoede",
+            "Kore",
+            "Puck",
+            "Charon",
+            "Fenrir",
+            "Zephyr",
+        )
+    }
+}

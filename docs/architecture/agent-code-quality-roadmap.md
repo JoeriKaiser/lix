@@ -232,3 +232,12 @@ including failed trials and any decision to remove a tool.
   committed changes. CI requires the checker on the trusted base, so the first
   PR introducing it reports unavailable. Review findings in context, especially
   when moving tests into shared sources.
+- On 2026-12-19, enabled `allWarningsAsErrors = true` on `kotlinc` (zero warnings
+  across main, test, and androidTest), decoupled `SettingsSheet` from
+  `transport.gemini` via `VoiceSessionConfig`, expanded `RepoInvariantsTest` with
+  four-plane import walls, coroutine/empty-catch hygiene, zero-emoji UI, and
+  dumping-ground filename checks, added `.editorconfig`, and wired opt-in
+  `make compose-metrics` (all 41 composables skippable under StrongSkipping,
+  247/248 lambdas memoized). Evaluated `com.slack.lint.compose:compose-lint-checks:1.6.1`
+  and rejected it because AGP 9.0.1 fails it with `ObsoleteLintCustomCheck`
+  (`KaFunctionCall#getValueArgumentMapping` K2 Analysis API mismatch).

@@ -137,4 +137,96 @@ class RepoInvariantsTest {
             missingPaths.isEmpty(),
         )
     }
+
+    @Test
+    fun `four-plane import walls keep ui audio transport and data decoupled`() {
+        val planeRules = listOf(
+            "app/src/main/java/com/lix/app/ui" to Regex("^import\\s+com\\.lix\\.app\\.(transport\\.|audio\\.|service\\.|data\\.Sqlite|data\\.SharedPrefs)"),
+            "app/src/main/java/com/lix/app/audio" to Regex("^import\\s+com\\.lix\\.app\\.(ui\\.|pedagogy\\.|transport\\.|data\\.)"),
+            "app/src/main/java/com/lix/app/transport" to Regex("^import\\s+com\\.lix\\.app\\.(ui\\.|pedagogy\\.|data\\.|audio\\.Android)"),
+            "app/src/main/java/com/lix/app/data" to Regex("^import\\s+com\\.lix\\.app\\.(ui\\.|audio\\.)"),
+        )
+        val violations = mutableListOf<String>()
+
+        for ((relDir, forbidden) in planeRules) {
+            val dir = File(repoRoot, relDir)
+            assertTrue("Missing expected plane directory: $relDir", dir.isDirectory)
+            dir.walkTopDown().filter { it.isFile && it.extension == "kt" }.forEach { file ->
+                file.readLines().forEachIndexed { idx, rawLine ->
+                    val line = rawLine.trim()
+                    if (forbidden.containsMatchIn(line)) {
+                        violations.add("${file.relativeTo(repoRoot).path}:${idx + 1} -> $line")
+                    }
+                }
+            }
+        }
+
+        assertTrue(
+            "Cross-plane import violations:\n${violations.joinToString("\n")}",
+            violations.isEmpty(),
+        )
+    }
+
+    @Test
+    fun `main source forbids GlobalScope runBlocking and silent empty catch blocks`() {
+        val mainSrc = File(repoRoot, "app/src/main/java")
+        val forbiddenCoroutineApi = Regex("\\b(GlobalScope|runBlocking)\\b")
+        val emptySingleLineCatch = Regex("catch\\s*\\([^)]*\\)\\s*\\{\\s*}")
+        val catchStart = Regex("catch\\s*\\([^)]*\\)\\s*\\{\\s*$")
+        val violations = mutableListOf<String>()
+
+        mainSrc.walkTopDown().filter { it.isFile && it.extension == "kt" }.forEach { file ->
+            val rel = file.relativeTo(repoRoot).path
+            val lines = file.readLines()
+            lines.forEachIndexed { idx, line ->
+                val trimmed = line.trim()
+                if (!trimmed.startsWith("//") && forbiddenCoroutineApi.containsMatchIn(trimmed)) {
+                    violations.add("$rel:${idx + 1} -> forbidden coroutine API: $trimmed")
+                }
+                if (emptySingleLineCatch.containsMatchIn(trimmed)) {
+                    violations.add("$rel:${idx + 1} -> empty catch block without explanation")
+                } else if (catchStart.containsMatchIn(trimmed)) {
+                    val nextLine = lines.getOrNull(idx + 1)?.trim().orEmpty()
+                    if (nextLine == "}") {
+                        violations.add("$rel:${idx + 1} -> empty catch block without explanation")
+                    }
+                }
+            }
+        }
+
+        assertTrue(
+            "Coroutine / exception hygiene violations:\n${violations.joinToString("\n")}",
+            violations.isEmpty(),
+        )
+    }
+
+    @Test
+    fun `ui source stays emoji-free and main source has no dumping-ground filenames`() {
+        val uiDir = File(repoRoot, "app/src/main/java/com/lix/app/ui")
+        val mainDir = File(repoRoot, "app/src/main/java")
+        val bannedNames = setOf("utils.kt", "helpers.kt", "misc.kt", "common.kt")
+        val violations = mutableListOf<String>()
+
+        uiDir.walkTopDown().filter { it.isFile && it.extension == "kt" }.forEach { file ->
+            file.readLines().forEachIndexed { idx, line ->
+                val hasEmoji = line.codePoints().anyMatch { cp ->
+                    cp in 0x1F300..0x1FAFF || cp in 0x2600..0x27BF
+                }
+                if (hasEmoji) {
+                    violations.add("${file.relativeTo(repoRoot).path}:${idx + 1} -> emoji character in UI source")
+                }
+            }
+        }
+
+        mainDir.walkTopDown().filter { it.isFile && it.extension == "kt" }.forEach { file ->
+            if (file.name.lowercase() in bannedNames) {
+                violations.add("${file.relativeTo(repoRoot).path} -> generic dumping-ground filename")
+            }
+        }
+
+        assertTrue(
+            "UI copy / file-naming violations:\n${violations.joinToString("\n")}",
+            violations.isEmpty(),
+        )
+    }
 }

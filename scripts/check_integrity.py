@@ -1,9 +1,9 @@
 """Advisory comparison of verification changes. Read blobs from Git, never run PR code."""
+import argparse
 from collections import Counter
 import json
 import re
 import subprocess
-import sys
 
 
 def git(*args):
@@ -83,5 +83,23 @@ def main(base, head):
         print(f"Review {ascii(path)}:{line} {reason}")
 
 
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "base",
+        nargs="?",
+        default="main",
+        help="Base Git revision to compare against (default: main)",
+    )
+    parser.add_argument(
+        "head",
+        nargs="?",
+        default="HEAD",
+        help="Head Git revision to inspect (default: HEAD)",
+    )
+    return parser.parse_args(argv)
+
+
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "HEAD")
+    args = parse_args()
+    main(args.base, args.head)

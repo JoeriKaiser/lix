@@ -55,7 +55,7 @@ class ScopedFakePreferences(
 
     override fun getApiKey(): String = apiKey
     override fun setApiKey(key: String) { apiKey = key.trim() }
-    override fun getModelId(): String = modelId
+    override fun getModelId(): String = modelId.ifEmpty { "gemini-4-live" }
     override fun setModelId(modelId: String) { this.modelId = modelId.trim() }
     override fun getVoiceName(): String =
         voicesByLanguage[languageCode] ?: TargetLanguage.fromCode(languageCode).defaultVoiceName

@@ -118,6 +118,36 @@ class CallViewModelTest {
     }
 
     @Test
+    fun savingBlankModelIdRestoresDefaultModel() = runTest(testDispatcher) {
+        val prefs = ScopedFakePreferences(apiKey = "test-key")
+        val (vm, _, _) = createViewModel(prefs)
+        val collector = backgroundScope.launch { vm.uiState.collect {} }
+        advanceUntilIdle()
+
+        vm.saveSettings(
+            newApiKey = "test-key",
+            newModelId = "gemini-custom-preview",
+            newVoiceName = "",
+            newBridgeLanguage = BridgeLanguage.ENGLISH,
+            silenceGateEnabled = true,
+        )
+        advanceUntilIdle()
+        assertEquals("gemini-custom-preview", vm.uiState.value.modelId)
+
+        vm.saveSettings(
+            newApiKey = "test-key",
+            newModelId = "   ",
+            newVoiceName = "",
+            newBridgeLanguage = BridgeLanguage.ENGLISH,
+            silenceGateEnabled = true,
+        )
+        advanceUntilIdle()
+        assertEquals("gemini-4-live", vm.uiState.value.modelId)
+
+        collector.cancel()
+    }
+
+    @Test
     fun audioPermissionDeniedSurfacesErrorOnlyWhenIdle() = runTest(testDispatcher) {
         val prefs = ScopedFakePreferences(apiKey = "test-key")
         val (vm, _, _) = createViewModel(prefs)

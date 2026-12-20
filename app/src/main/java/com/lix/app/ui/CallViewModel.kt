@@ -283,9 +283,7 @@ class CallViewModel(
         val cleanedModel = newModelId.trim()
         val cleanedVoice = newVoiceName.trim()
         preferences.setApiKey(cleanedKey)
-        if (cleanedModel.isNotEmpty()) {
-            preferences.setModelId(cleanedModel)
-        }
+        preferences.setModelId(cleanedModel)
         preferences.setVoiceName(cleanedVoice)
         preferences.setBridgeLanguageCode(newBridgeLanguage.code)
         controller.setSilenceGateEnabled(silenceGateEnabled)

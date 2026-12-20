@@ -36,6 +36,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -169,6 +170,44 @@ class CallViewModelTest {
 
         vm.endCall()
         advanceUntilIdle()
+        collector.cancel()
+    }
+
+    @Test
+    fun playMemoryPhraseSurfacesErrorWhenAudioUnavailableAndClearsOnStopOrRetry() = runTest(testDispatcher) {
+        val prefs = ScopedFakePreferences(apiKey = "test-key")
+        val (vm, tts, clipPlayer) = createViewModel(prefs)
+        val collector = backgroundScope.launch { vm.uiState.collect {} }
+        advanceUntilIdle()
+
+        val skill = testSkillItem(
+            id = "zh-CN:xiexie",
+            targetScript = "谢谢",
+            phonetic = "xiè xie",
+            glossEn = "thank you",
+            masteryStage = MasteryStage.LEARNING,
+        )
+
+        tts.returnNull = true
+        vm.playMemoryPhrase(skill)
+        advanceUntilIdle()
+        assertNull(vm.uiState.value.loadingPhraseId)
+        assertTrue(vm.uiState.value.phrasePlaybackError?.contains(skill.targetScript) == true)
+
+        vm.stopMemoryPhrasePlayback()
+        advanceUntilIdle()
+        assertNull(vm.uiState.value.phrasePlaybackError)
+
+        vm.playMemoryPhrase(skill)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.phrasePlaybackError?.contains(skill.targetScript) == true)
+
+        tts.returnNull = false
+        vm.playMemoryPhrase(skill)
+        advanceUntilIdle()
+        assertNull(vm.uiState.value.phrasePlaybackError)
+        assertEquals(1, clipPlayer.playedWavs.size)
+
         collector.cancel()
     }
 

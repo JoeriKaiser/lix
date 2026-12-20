@@ -301,6 +301,7 @@ class FakePostSessionAnalyzer(
 
 class FakeReferenceTts(
     private val wavBytes: ByteArray = byteArrayOf(1, 2, 3, 4),
+    var returnNull: Boolean = false,
 ) : ReferenceTtsPort {
     val requestedIds = mutableListOf<String>()
     override suspend fun getReferenceClip(
@@ -309,8 +310,9 @@ class FakeReferenceTts(
         itemId: String,
         phraseText: String,
         completedSessionCount: Int,
-    ): ReferenceAudioClip {
+    ): ReferenceAudioClip? {
         requestedIds.add(itemId)
+        if (returnNull) return null
         return ReferenceAudioClip(wavBytes = wavBytes, voiceName = language.defaultVoiceName, fromCache = true)
     }
 }

@@ -298,6 +298,7 @@ fun CallScreen(
             displayMode = state.scriptDisplayMode,
             canPlayAudio = state.hasApiKey,
             loadingPhraseId = state.loadingPhraseId,
+            phrasePlaybackError = state.phrasePlaybackError,
             onPlayPhrase = onPlayMemoryPhrase,
         )
     }

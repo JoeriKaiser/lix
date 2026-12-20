@@ -648,13 +648,18 @@ private fun TranscriptList(
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
+    val reducedMotion = LocalReducedMotion.current
 
-    LaunchedEffect(entries.size, entries.lastOrNull()?.text) {
+    LaunchedEffect(entries.size, entries.lastOrNull()?.text, reducedMotion) {
         if (entries.isNotEmpty()) {
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index
             val nearBottom = lastVisible == null || lastVisible >= entries.lastIndex - 1
             if (nearBottom) {
-                listState.animateScrollToItem(entries.lastIndex)
+                if (reducedMotion) {
+                    listState.scrollToItem(entries.lastIndex)
+                } else {
+                    listState.animateScrollToItem(entries.lastIndex)
+                }
             }
         }
     }

@@ -85,6 +85,7 @@ data class CallUiState(
     val recentSessions: List<SessionRecord> = emptyList(),
     val learnerMemory: LearnerMemory? = null,
     val loadingPhraseId: String? = null,
+    val phrasePlaybackError: String? = null,
 )
 
 class CallViewModel(
@@ -106,6 +107,7 @@ class CallViewModel(
     private val modelId = MutableStateFlow(preferences.getModelId())
     private val voiceName = MutableStateFlow(preferences.getVoiceName())
     private val loadingPhraseId = MutableStateFlow<String?>(null)
+    private val phrasePlaybackError = MutableStateFlow<String?>(null)
     private val history = MutableStateFlow<HistorySnapshot?>(null)
     private var historyRefresh: Job? = null
     private var phrasePlaybackJob: Job? = null
@@ -138,7 +140,7 @@ class CallViewModel(
         controller.directorHud,
         scriptDisplayMode,
         controller.whisperHint,
-        loadingPhraseId,
+        combine(loadingPhraseId, phrasePlaybackError) { loading, error -> loading to error },
         combine(
             controller.debriefSummary,
             replayFixCoordinator.state,
@@ -153,14 +155,15 @@ class CallViewModel(
             )
             hydratedDebrief to p
         },
-    ) { hud, mode, hint, loadingPhrase, debriefAndPlacement ->
+    ) { hud, mode, hint, phraseState, debriefAndPlacement ->
         DirectorUiSnapshot(
             hud = hud,
             displayMode = mode,
             whisperHint = hint,
             debrief = debriefAndPlacement.first,
             placement = debriefAndPlacement.second,
-            loadingPhraseId = loadingPhrase,
+            loadingPhraseId = phraseState.first,
+            phrasePlaybackError = phraseState.second,
         )
     }
 
@@ -207,6 +210,7 @@ class CallViewModel(
             recentSessions = data?.sessions.orEmpty(),
             learnerMemory = data?.memory,
             loadingPhraseId = dirUi.loadingPhraseId,
+            phrasePlaybackError = dirUi.phrasePlaybackError,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -279,9 +283,7 @@ class CallViewModel(
         val cleanedModel = newModelId.trim()
         val cleanedVoice = newVoiceName.trim()
         preferences.setApiKey(cleanedKey)
-        if (cleanedModel.isNotEmpty()) {
-            preferences.setModelId(cleanedModel)
-        }
+        preferences.setModelId(cleanedModel)
         preferences.setVoiceName(cleanedVoice)
         preferences.setBridgeLanguageCode(newBridgeLanguage.code)
         controller.setSilenceGateEnabled(silenceGateEnabled)
@@ -290,6 +292,7 @@ class CallViewModel(
         modelId.value = preferences.getModelId()
         voiceName.value = preferences.getVoiceName()
         selectedBridgeLanguage.value = newBridgeLanguage
+        phrasePlaybackError.value = null
         if (cleanedKey.isNotEmpty() && controller.callState.value is CallState.Error) {
             controller.dismissError()
         }
@@ -346,6 +349,7 @@ class CallViewModel(
 
         phrasePlaybackJob?.cancel()
         player.stop()
+        phrasePlaybackError.value = null
         loadingPhraseId.value = skill.id
         val language = TargetLanguage.fromCode(skill.languageCode)
         val sessionCount = history.value?.takeIf { it.language == language }?.sessions?.size ?: 0
@@ -363,8 +367,13 @@ class CallViewModel(
                 val canStillPlay = isActive &&
                     controller.callState.value !is CallState.Active &&
                     controller.callState.value !is CallState.Connecting
-                if (canStillPlay && clip != null && clip.wavBytes.isNotEmpty()) {
-                    player.playWav(clip.wavBytes, speed = 1.0f)
+                if (canStillPlay) {
+                    if (clip != null && clip.wavBytes.isNotEmpty()) {
+                        player.playWav(clip.wavBytes, speed = 1.0f)
+                    } else {
+                        phrasePlaybackError.value =
+                            "Couldn't load audio for ${skill.targetScript}. Check your connection or API key."
+                    }
                 }
             } finally {
                 if (loadingPhraseId.value == skill.id) {
@@ -378,6 +387,7 @@ class CallViewModel(
         phrasePlaybackJob?.cancel()
         phrasePlaybackJob = null
         loadingPhraseId.value = null
+        phrasePlaybackError.value = null
         clipPlayer?.stop()
     }
 
@@ -486,6 +496,7 @@ class CallViewModel(
         val debrief: CallDebriefSummary?,
         val placement: PlacementResult?,
         val loadingPhraseId: String? = null,
+        val phrasePlaybackError: String? = null,
     )
 
     companion object {

@@ -1,6 +1,6 @@
 import unittest
 
-from scripts.check_integrity import warnings
+from scripts.check_integrity import parse_args, warnings
 
 
 class IntegrityTests(unittest.TestCase):
@@ -25,3 +25,16 @@ class IntegrityTests(unittest.TestCase):
         old = {"src/test/A.kt": "@Test\nassertTrue(a)\nfor(seed in 1..30)"}
         new = {"src/test/B.kt": "    @Test\nassertTrue( a )\nassertTrue(b)\nfor(seed in 1..31)"}
         self.assertEqual([], list(warnings(old, new)))
+
+    def test_parse_args_defaults_and_overrides(self):
+        default_args = parse_args([])
+        self.assertEqual("main", default_args.base)
+        self.assertEqual("HEAD", default_args.head)
+
+        base_only = parse_args(["origin/main"])
+        self.assertEqual("origin/main", base_only.base)
+        self.assertEqual("HEAD", base_only.head)
+
+        explicit = parse_args(["HEAD", "abc123"])
+        self.assertEqual("HEAD", explicit.base)
+        self.assertEqual("abc123", explicit.head)

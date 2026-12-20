@@ -38,8 +38,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -73,6 +76,7 @@ fun HistoryBottomSheet(
     displayMode: ScriptDisplayMode = ScriptDisplayMode.PINYIN_FIRST,
     canPlayAudio: Boolean = false,
     loadingPhraseId: String? = null,
+    phrasePlaybackError: String? = null,
     onPlayPhrase: ((SkillItem) -> Unit)? = null,
 ) {
     val formatter = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
@@ -124,6 +128,22 @@ fun HistoryBottomSheet(
                             color = LixColors.TextPrimary,
                             modifier = Modifier.semantics { heading() },
                         )
+                        if (!phrasePlaybackError.isNullOrBlank()) {
+                            Surface(
+                                color = LixColors.VermilionContainer,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .semantics { liveRegion = LiveRegionMode.Polite },
+                            ) {
+                                Text(
+                                    text = phrasePlaybackError,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                )
+                            }
+                        }
                         Surface(
                             color = LixColors.SurfaceElevated,
                             shape = RoundedCornerShape(16.dp),
@@ -202,7 +222,11 @@ fun HistoryBottomSheet(
                                                         CircularProgressIndicator(
                                                             color = LixColors.Jade,
                                                             strokeWidth = 2.dp,
-                                                            modifier = Modifier.size(18.dp),
+                                                            modifier = Modifier
+                                                                .size(18.dp)
+                                                                .semantics {
+                                                                    contentDescription = "Loading native pronunciation for ${skill.targetScript}"
+                                                                },
                                                         )
                                                     } else {
                                                         Icon(

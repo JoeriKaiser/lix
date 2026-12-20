@@ -2,6 +2,7 @@ package com.lix.app.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -224,9 +225,10 @@ fun BottomCallDock(
 
 @Composable
 private fun MicAmplitudeBar(level: Float, muted: Boolean) {
+    val reducedMotion = LocalReducedMotion.current
     val animatedLevel by animateFloatAsState(
         targetValue = if (muted) 0f else level.coerceIn(0f, 1f),
-        animationSpec = tween(durationMillis = 70),
+        animationSpec = if (reducedMotion) snap() else tween(durationMillis = 70),
         label = "amplitudeBar",
     )
     Box(

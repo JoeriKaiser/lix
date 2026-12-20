@@ -55,7 +55,7 @@ class ScopedFakePreferences(
 
     override fun getApiKey(): String = apiKey
     override fun setApiKey(key: String) { apiKey = key.trim() }
-    override fun getModelId(): String = modelId
+    override fun getModelId(): String = modelId.ifEmpty { "gemini-4-live" }
     override fun setModelId(modelId: String) { this.modelId = modelId.trim() }
     override fun getVoiceName(): String =
         voicesByLanguage[languageCode] ?: TargetLanguage.fromCode(languageCode).defaultVoiceName
@@ -301,6 +301,7 @@ class FakePostSessionAnalyzer(
 
 class FakeReferenceTts(
     private val wavBytes: ByteArray = byteArrayOf(1, 2, 3, 4),
+    var returnNull: Boolean = false,
 ) : ReferenceTtsPort {
     val requestedIds = mutableListOf<String>()
     override suspend fun getReferenceClip(
@@ -309,8 +310,9 @@ class FakeReferenceTts(
         itemId: String,
         phraseText: String,
         completedSessionCount: Int,
-    ): ReferenceAudioClip {
+    ): ReferenceAudioClip? {
         requestedIds.add(itemId)
+        if (returnNull) return null
         return ReferenceAudioClip(wavBytes = wavBytes, voiceName = language.defaultVoiceName, fromCache = true)
     }
 }

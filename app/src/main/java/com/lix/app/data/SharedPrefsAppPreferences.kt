@@ -61,7 +61,14 @@ class SharedPrefsAppPreferences(
         }
 
     override fun setModelId(modelId: String) {
-        prefs.edit { putString(KEY_MODEL_ID, modelId.trim()) }
+        val cleaned = modelId.trim()
+        prefs.edit {
+            if (cleaned.isEmpty()) {
+                remove(KEY_MODEL_ID)
+            } else {
+                putString(KEY_MODEL_ID, cleaned)
+            }
+        }
     }
 
     override fun getVoiceName(): String {
